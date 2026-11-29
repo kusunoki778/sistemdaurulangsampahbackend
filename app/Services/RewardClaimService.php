@@ -394,6 +394,13 @@ class RewardClaimService
      */
     public function expireIfNeeded(PermintaanReward $permintaan): PermintaanReward
     {
+        // Payout yang sudah dikirim ke Xendit tidak boleh kedaluwarsa. Dana
+        // mungkin sudah dalam perjalanan, dan melepas hold di sini akan membuat
+        // Livora membayar dua kali: dana keluar, lalu koin kembali ke member.
+        if ($permintaan->xendit_payout_id) {
+            return $permintaan;
+        }
+
         if (! $permintaan->expires_at || $permintaan->expires_at->isFuture()) {
             return $permintaan;
         }
@@ -406,7 +413,9 @@ class RewardClaimService
             $locked = PermintaanReward::lockForUpdate()->findOrFail($permintaan->id);
 
             // Recheck setelah lock — bisa saja sudah diproses request lain.
-            if (! $locked->expires_at
+            // Payout yang sudah punya id Xendit juga tidak boleh dibatalkan.
+            if ($locked->xendit_payout_id
+                || ! $locked->expires_at
                 || $locked->expires_at->isFuture()
                 || ! in_array($locked->status, ['pending', 'siap_diambil'], true)) {
                 return $locked->load('reward');

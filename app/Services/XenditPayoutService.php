@@ -234,6 +234,9 @@ class XenditPayoutService
                 ['request' => $payload, 'response' => $respons->json()],
             ),
             'nomor_tujuan_digital' => $nomor,
+            // Payout sudah dipegang Xendit, jadi batas waktu kupon tidak
+            // relevan lagi dan tidak boleh membatalkan hold.
+            'expires_at' => null,
         ])->save();
 
         return $permintaan->fresh();

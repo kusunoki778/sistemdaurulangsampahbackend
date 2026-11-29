@@ -26,5 +26,8 @@ RUN composer install --no-dev --prefer-dist --no-interaction --no-progress --no-
 # Sisa kode aplikasi
 COPY . .
 
-# Render menyuntikkan PORT; server.php Laravel dipakai php artisan serve
-CMD ["sh", "-c", "php artisan storage:link || true; php artisan migrate --force; exec php artisan serve --host 0.0.0.0 --port ${PORT:-10000}"]
+# Render menyuntikkan PORT; server.php Laravel dipakai php artisan serve.
+# Scheduler ikut jalan di container yang sama karena Render free tier tidak
+# mendukung cron job. Loop ini menyalakan ulang scheduler kalau prosesnya
+# berhenti. Webhook Xendit tetap jalur utama untuk pembaruan status instan.
+CMD ["sh", "-c", "php artisan storage:link || true; php artisan migrate --force; (while true; do php artisan schedule:work; sleep 5; done) & exec php artisan serve --host 0.0.0.0 --port ${PORT:-10000}"]

@@ -92,6 +92,8 @@ class XenditPayoutTest extends TestCase
         $this->assertSame('DANA', $permintaan->xendit_channel_code);
         $this->assertSame('ACCEPTED', $permintaan->xendit_status);
         $this->assertSame('081234567890', $permintaan->nomor_tujuan_digital);
+        // Payout sudah dipegang Xendit, batas waktu kupon tidak berlaku lagi.
+        $this->assertNull($permintaan->expires_at);
         // Koin tetap di HOLD sampai payout SUCCEEDED.
         $this->assertEquals(2000.0, (float) $user->wallet->koin_ditahan);
         $this->assertEquals(2000.0, (float) $user->wallet->saldo_koin);
@@ -205,15 +207,53 @@ class XenditPayoutTest extends TestCase
             ->assertStatus(401);
     }
 
-    public function test_webhook_tanpa_event_payout_ditolak(): void
+    public function test_webhook_tanpa_payout_id_diabaikan(): void
     {
         $this->denganKunci();
 
+        // Event lain yang tidak membawa payout_id tidak boleh membuat
+        // Xendit retry tanpa akhir.
         $this->postJson('/api/xendit/webhook', [
             'event' => 'invoice.paid',
             'data' => [],
         ], ['x-callback-token' => self::CALLBACK])
-            ->assertStatus(422);
+            ->assertNoContent();
+    }
+
+    public function test_webhook_payout_tidak_dikenal_diabaikan(): void
+    {
+        $this->denganKunci();
+
+        // Event uji dari dashboard memakai payout yang tidak ada di database.
+        // Harus dibalas 204 supaya tombol Tes dan simpan tidak gagal.
+        $this->postJson('/api/xendit/webhook', [
+            'event' => 'v3_payout.succeeded',
+            'data' => [
+                'payout_id' => 'po-tidak-ada',
+                'status' => 'SUCCEEDED',
+            ],
+        ], ['x-callback-token' => self::CALLBACK])
+            ->assertNoContent();
+    }
+
+    public function test_webhook_payload_datar_status_completed_diproses(): void
+    {
+        $this->denganKunci();
+        $user = $this->buatUser();
+        $permintaan = $this->buatPermintaan($user);
+        $permintaan->update(['xendit_payout_id' => 'po-123']);
+
+        // Format lama mengirim field di root, memakai id dan COMPLETED.
+        $this->postJson('/api/xendit/webhook', [
+            'event' => 'payout.completed',
+            'id' => 'po-123',
+            'status' => 'COMPLETED',
+        ], ['x-callback-token' => self::CALLBACK])
+            ->assertNoContent();
+
+        $this->assertSame('selesai', $permintaan->fresh()->status);
+        $this->assertEquals(0.0, (float) $user->wallet->fresh()->koin_ditahan);
+        $this->assertEquals(200000.0, (float) $user->wallet->fresh()->saldo_rupiah);
     }
 
     public function test_webhook_succeeded_menyelesaikan_payout(): void
@@ -240,6 +280,31 @@ class XenditPayoutTest extends TestCase
         ], ['x-callback-token' => self::CALLBACK])
             ->assertNoContent();
 
+        $this->assertEquals(200000.0, (float) $user->wallet->fresh()->saldo_rupiah);
+    }
+
+    public function test_payout_sukses_setelah_kupon_kedaluwarsa_tetap_menyelesaikan(): void
+    {
+        $this->denganKunci();
+        $user = $this->buatUser();
+        $permintaan = $this->buatPermintaan($user);
+        $permintaan->update([
+            'xendit_payout_id' => 'po-123',
+            'expires_at' => now()->subMinute(),
+        ]);
+
+        // Dana sudah dikirim Xendit. Kupon yang lewat tanggal tidak boleh
+        // membatalkan hold, karena itu sama dengan membayar dua kali.
+        $this->postJson('/api/xendit/webhook', [
+            'event' => 'v3_payout.succeeded',
+            'data' => $this->payloadPayout('SUCCEEDED'),
+        ], ['x-callback-token' => self::CALLBACK])
+            ->assertNoContent();
+
+        $segar = $permintaan->fresh();
+        $this->assertSame('selesai', $segar->status);
+        $this->assertEquals(0.0, (float) $user->wallet->fresh()->koin_ditahan);
+        $this->assertEquals(0.0, (float) $user->wallet->fresh()->saldo_koin);
         $this->assertEquals(200000.0, (float) $user->wallet->fresh()->saldo_rupiah);
     }
 
