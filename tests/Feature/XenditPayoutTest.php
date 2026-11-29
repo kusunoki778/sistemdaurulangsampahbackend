@@ -242,4 +242,199 @@ class XenditPayoutTest extends TestCase
 
         $this->assertEquals(200000.0, (float) $user->wallet->fresh()->saldo_rupiah);
     }
+
+    public function test_kunci_idempotensi_unik_dan_disimpan_sebelum_request(): void
+    {
+        $this->denganKunci();
+        $user = $this->buatUser();
+        $permintaan = $this->buatPermintaan($user);
+
+        $refSaatRequest = null;
+        $headerSaatRequest = null;
+
+        Http::fake(function ($request) use (&$refSaatRequest, &$headerSaatRequest, $permintaan) {
+            $refSaatRequest = PermintaanReward::find($permintaan->id)?->xendit_reference_id;
+            $headerSaatRequest = $request->header('idempotency-key')[0] ?? null;
+
+            return Http::response($this->payloadPayout(), 200);
+        });
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson("/api/permintaan-reward/{$permintaan->id}/xendit-payout", [
+                'channel' => 'DANA',
+                'nomor' => '081234567890',
+                'nama_pemilik' => 'Budi Uji',
+            ])
+            ->assertOk();
+
+        $referensi = $permintaan->fresh()->xendit_reference_id;
+
+        $this->assertNotNull($referensi);
+        $this->assertMatchesRegularExpression('/^LIVORA-PO-\d+-[0-9A-Z]{26}$/', $referensi);
+        // Kunci sudah ada di database saat request dikirim.
+        $this->assertSame($referensi, $refSaatRequest);
+        $this->assertSame($referensi, $headerSaatRequest);
+        // Bukan lagi turunan MD5 dari ID, jadi ID yang dipakai ulang aman.
+        $this->assertStringNotContainsString(substr(md5($permintaan->id.'xendit'), 0, 8), $referensi);
+    }
+
+    public function test_retry_setelah_gagal_server_memakai_kunci_yang_sama(): void
+    {
+        $this->denganKunci();
+        $user = $this->buatUser();
+        $permintaan = $this->buatPermintaan($user);
+
+        $kunci = [];
+        Http::fake(function ($request) use (&$kunci) {
+            $kunci[] = $request->header('idempotency-key')[0] ?? null;
+
+            return count($kunci) === 1
+                ? Http::response(['message' => 'upstream timeout'], 500)
+                : Http::response($this->payloadPayout(), 200);
+        });
+
+        $kirim = fn () => $this->actingAs($user, 'sanctum')
+            ->postJson("/api/permintaan-reward/{$permintaan->id}/xendit-payout", [
+                'channel' => 'DANA',
+                'nomor' => '081234567890',
+                'nama_pemilik' => 'Budi Uji',
+            ]);
+
+        $kirim()->assertStatus(422);
+
+        $referensi = $permintaan->fresh()->xendit_reference_id;
+        $this->assertNotNull($referensi);
+
+        $kirim()->assertOk();
+
+        $this->assertCount(2, $kunci);
+        $this->assertSame($referensi, $kunci[0]);
+        $this->assertSame($referensi, $kunci[1]);
+    }
+
+    public function test_tujuan_berbeda_dengan_kunci_sama_ditolak(): void
+    {
+        $this->denganKunci();
+        $user = $this->buatUser();
+        $permintaan = $this->buatPermintaan($user);
+
+        $kunci = [];
+        Http::fake(function ($request) use (&$kunci) {
+            $kunci[] = $request->header('idempotency-key')[0] ?? null;
+
+            return count($kunci) === 1
+                ? Http::response(['message' => 'upstream timeout'], 500)
+                : Http::response($this->payloadPayout(), 200);
+        });
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson("/api/permintaan-reward/{$permintaan->id}/xendit-payout", [
+                'channel' => 'DANA',
+                'nomor' => '081234567890',
+                'nama_pemilik' => 'Budi Uji',
+            ])
+            ->assertStatus(422);
+
+        // Nomor tujuan diubah, kunci lama tidak boleh dipakai lagi.
+        $this->actingAs($user, 'sanctum')
+            ->postJson("/api/permintaan-reward/{$permintaan->id}/xendit-payout", [
+                'channel' => 'DANA',
+                'nomor' => '081298765432',
+                'nama_pemilik' => 'Budi Uji',
+            ])
+            ->assertStatus(422)
+            ->assertSee('Tujuan pencairan berbeda dari percobaan sebelumnya');
+
+        $this->assertCount(1, $kunci);
+    }
+
+    public function test_konflik_idempotensi_dari_xendit_memberi_pesan_jelas(): void
+    {
+        $this->denganKunci();
+        $user = $this->buatUser();
+        $permintaan = $this->buatPermintaan($user);
+
+        Http::fake([
+            'api.xendit.co/v3/payouts' => Http::response([
+                'error_code' => 'IDEMPOTENCY_KEY_ALREADY_USED',
+                'message' => 'A payment record already exists with the same '
+                    .'idempotency key but different request params.',
+            ], 409),
+        ]);
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson("/api/permintaan-reward/{$permintaan->id}/xendit-payout", [
+                'channel' => 'DANA',
+                'nomor' => '081234567890',
+                'nama_pemilik' => 'Budi Uji',
+            ])
+            ->assertStatus(422)
+            ->assertSee('Hubungi admin Livora')
+            ->assertDontSee('different request params');
+
+        // Kunci tetap disimpan supaya admin bisa menelusuri transaksinya.
+        $segar = $permintaan->fresh();
+        $this->assertNotNull($segar->xendit_reference_id);
+        $this->assertSame(409, $segar->xendit_payload['error_terakhir']['status']);
+    }
+
+    public function test_percobaan_baru_setelah_payout_gagal_memakai_kunci_baru(): void
+    {
+        $this->denganKunci();
+        $user = $this->buatUser();
+        $permintaan = $this->buatPermintaan($user);
+        $permintaan->update([
+            'xendit_payout_id' => 'po-lama',
+            'xendit_status' => 'FAILED',
+            'xendit_reference_id' => 'LIVORA-PO-1-kuncilama',
+        ]);
+
+        $kunci = [];
+        Http::fake(function ($request) use (&$kunci) {
+            $kunci[] = $request->header('idempotency-key')[0] ?? null;
+
+            return Http::response($this->payloadPayout('ACCEPTED'), 200);
+        });
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson("/api/permintaan-reward/{$permintaan->id}/xendit-payout", [
+                'channel' => 'DANA',
+                'nomor' => '081234567890',
+                'nama_pemilik' => 'Budi Uji',
+            ])
+            ->assertOk();
+
+        $this->assertNotSame('LIVORA-PO-1-kuncilama', $kunci[0]);
+        $this->assertSame($permintaan->fresh()->xendit_reference_id, $kunci[0]);
+    }
+
+    public function test_source_of_fund_dan_purpose_code_di_trim(): void
+    {
+        $this->denganKunci();
+        config([
+            'services.xendit.source_of_fund' => 'BUSINESS_REVENUE ',
+            'services.xendit.purpose_code' => 'OTHER ',
+        ]);
+
+        $user = $this->buatUser();
+        $permintaan = $this->buatPermintaan($user);
+
+        $terkirim = null;
+        Http::fake(function ($request) use (&$terkirim) {
+            $terkirim = $request->data();
+
+            return Http::response($this->payloadPayout(), 200);
+        });
+
+        $this->actingAs($user, 'sanctum')
+            ->postJson("/api/permintaan-reward/{$permintaan->id}/xendit-payout", [
+                'channel' => 'DANA',
+                'nomor' => '081234567890',
+                'nama_pemilik' => 'Budi Uji',
+            ])
+            ->assertOk();
+
+        $this->assertSame('BUSINESS_REVENUE', $terkirim['source_of_fund']);
+        $this->assertSame('OTHER', $terkirim['purpose_code']);
+    }
 }

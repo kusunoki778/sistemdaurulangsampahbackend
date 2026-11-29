@@ -4,7 +4,9 @@ namespace App\Services;
 
 use App\Models\PermintaanReward;
 use Illuminate\Http\Client\ConnectionException;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Str;
 use RuntimeException;
 
 /**
@@ -19,7 +21,10 @@ use RuntimeException;
  * - Status masuk lewat dua jalur: webhook x-callback-token dan polling
  *   GET /v3/payouts/{id}. Keduanya memanggil prosesStatus() yang idempoten,
  *   jadi koin tidak pernah dipotong dua kali.
- * - Idempotency-Key memakai reference_id deterministik per permintaan.
+ * - Idempotency-Key memakai reference_id unik per percobaan. Kunci dibuat
+ *   sekali lalu disimpan SEBELUM request, supaya retry setelah timeout
+ *   memakai kunci yang sama dan ID baris yang pernah dipakai ulang tidak
+ *   bentrok dengan catatan lama di Xendit.
  */
 class XenditPayoutService
 {
@@ -70,11 +75,6 @@ class XenditPayoutService
             throw new RuntimeException('Nama pemilik e-wallet wajib diisi.');
         }
 
-        // Payout yang masih jalan tidak boleh dibuat ulang.
-        if ($permintaan->xendit_payout_id && ! in_array($permintaan->xendit_status, self::GAGAL, true)) {
-            return $permintaan;
-        }
-
         $amount = (int) round((float) $permintaan->koin_ditukar * RewardClaimService::KURS_RUPIAH_PER_KOIN);
         $minimum = (int) config('services.xendit.minimum_rupiah', 10000);
 
@@ -84,13 +84,9 @@ class XenditPayoutService
             );
         }
 
-        // Reference id deterministik per permintaan; dipakai juga sebagai
-        // Idempotency-Key supaya request ulang mengembalikan payout asli.
-        $reference = $permintaan->xendit_reference_id
-            ?: sprintf('LIVORA-PO-%d-%s', $permintaan->id, substr(md5($permintaan->id.'xendit'), 0, 8));
-
+        // Payload tanpa reference_id. Isinya dipakai sebagai sidik jari untuk
+        // memastikan tujuan tidak berubah di tengah percobaan.
         $payload = [
-            'reference_id' => $reference,
             'recipient' => [
                 'type' => 'INDIVIDUAL',
                 'relationship' => 'CUSTOMER',
@@ -114,15 +110,67 @@ class XenditPayoutService
                 'source_amount' => $amount,
                 'destination_currency' => 'IDR',
             ],
-            'source_of_fund' => (string) config('services.xendit.source_of_fund', 'BUSINESS_REVENUE'),
-            'purpose_code' => (string) config('services.xendit.purpose_code', 'OTHER'),
+            'source_of_fund' => trim((string) config('services.xendit.source_of_fund', 'BUSINESS_REVENUE')),
+            'purpose_code' => trim((string) config('services.xendit.purpose_code', 'OTHER')),
             'description' => 'Payout koin Livora #'.$permintaan->id,
         ];
+
+        $sidikJari = hash('sha256', (string) json_encode($payload));
+
+        [$permintaan, $reference] = DB::transaction(function () use ($permintaan, $sidikJari) {
+            $segar = PermintaanReward::whereKey($permintaan->getKey())->lockForUpdate()->firstOrFail();
+            $status = strtoupper((string) $segar->xendit_status);
+
+            // Payout yang masih jalan atau sudah selesai tidak boleh dibuat ulang.
+            if ($segar->xendit_payout_id && ! in_array($status, self::GAGAL, true)) {
+                return [$segar, (string) $segar->xendit_reference_id];
+            }
+
+            $gagalSebelumnya = in_array($status, self::GAGAL, true);
+            $refLama = (string) ($segar->xendit_reference_id ?? '');
+
+            if ($refLama !== '' && ! $gagalSebelumnya) {
+                $sidikLama = (string) data_get($segar->xendit_payload, 'request_hash', '');
+
+                // Kunci yang sama hanya sah untuk isi permintaan yang sama.
+                if ($sidikLama !== '' && ! hash_equals($sidikLama, $sidikJari)) {
+                    throw new RuntimeException(
+                        'Tujuan pencairan berbeda dari percobaan sebelumnya. '
+                        .'Batalkan pengajuan ini lalu buat pengajuan baru.',
+                    );
+                }
+
+                return [$segar, $refLama];
+            }
+
+            // Kunci unik per percobaan, bukan turunan ID baris. Disimpan
+            // SEBELUM request supaya retry setelah timeout memakai kunci yang
+            // sama, dan ID yang pernah dipakai ulang tidak bentrok dengan
+            // catatan lama di Xendit.
+            $refBaru = sprintf('LIVORA-PO-%d-%s', $segar->getKey(), (string) Str::ulid());
+
+            $segar->forceFill([
+                'xendit_reference_id' => $refBaru,
+                'xendit_payload' => array_merge(
+                    (array) $segar->xendit_payload,
+                    ['request_hash' => $sidikJari],
+                ),
+            ])->save();
+
+            return [$segar, $refBaru];
+        });
+
+        if ($permintaan->xendit_payout_id
+            && ! in_array(strtoupper((string) $permintaan->xendit_status), self::GAGAL, true)) {
+            return $permintaan;
+        }
+
+        $payload = ['reference_id' => $reference] + $payload;
 
         try {
             $respons = Http::withBasicAuth($secret, ':')
                 ->withHeaders([
-                    'api-version' => (string) config('services.xendit.api_version', '2025-09-01'),
+                    'api-version' => trim((string) config('services.xendit.api_version', '2025-09-01')),
                     'idempotency-key' => $reference,
                     'Content-Type' => 'application/json',
                 ])
@@ -130,22 +178,53 @@ class XenditPayoutService
                 ->timeout(30)
                 ->post('https://api.xendit.co/v3/payouts', $payload);
         } catch (ConnectionException) {
+            // Kunci tetap tersimpan: percobaan berikutnya memakai kunci yang
+            // sama sehingga Xendit tidak membuat payout kedua.
             throw new RuntimeException('Tidak dapat terhubung ke Xendit. Coba lagi beberapa saat.');
         }
 
         if ($respons->failed()) {
-            $pesan = $respons->json('message')
-                ?? 'Xendit menolak permintaan (HTTP '.$respons->status().').';
+            $pesan = (string) ($respons->json('message')
+                ?? 'Xendit menolak permintaan (HTTP '.$respons->status().').');
             $detail = $respons->json('errors');
 
             if ($detail !== null) {
                 $pesan .= ' Detail: '.json_encode($detail, JSON_UNESCAPED_SLASHES);
             }
 
-            throw new RuntimeException('Gagal membuat payout: '.$pesan);
+            // Kunci sudah tercatat dengan isi berbeda: Xendit menolak sebelum
+            // membuat payout baru.
+            $konflik = $respons->status() === 409
+                || str_contains(Str::lower($pesan), 'idempoten');
+
+            $catatan = [
+                'reference' => $reference,
+                'status' => $respons->status(),
+                'message' => $pesan,
+            ];
+
+            $perubahan = [
+                'xendit_payload' => array_merge(
+                    (array) $permintaan->xendit_payload,
+                    ['error_terakhir' => $catatan],
+                ),
+            ];
+
+            // 4xx selain konflik berarti Xendit tidak membuat payout, jadi
+            // kunci boleh dilepas agar percobaan berikutnya memakai kunci baru.
+            if ($respons->clientError() && ! $konflik) {
+                $perubahan['xendit_reference_id'] = null;
+            }
+
+            $permintaan->forceFill($perubahan)->save();
+
+            throw new RuntimeException($konflik
+                ? 'Pencairan tertahan karena kode transaksi sudah tercatat dengan tujuan berbeda. '
+                    .'Hubungi admin Livora dan sebutkan kode '.$reference.'.'
+                : 'Gagal membuat payout: '.$pesan);
         }
 
-        $permintaan->update([
+        $permintaan->forceFill([
             'xendit_payout_id' => $respons->json('payout_id'),
             'xendit_reference_id' => $reference,
             'xendit_channel_code' => $channel,
@@ -155,7 +234,7 @@ class XenditPayoutService
                 ['request' => $payload, 'response' => $respons->json()],
             ),
             'nomor_tujuan_digital' => $nomor,
-        ]);
+        ])->save();
 
         return $permintaan->fresh();
     }
