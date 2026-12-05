@@ -250,6 +250,10 @@ class ChatController extends Controller
                     ],
                     'generationConfig' => [
                         'maxOutputTokens' => 220,
+                        // Gemini 3 menghitung proses berpikir ke maxOutputTokens.
+                        // Tanpa batas ini, berpikir menghabiskan seluruh kuota lalu
+                        // candidates kosong (HTTP 200) dan chat jatuh ke fallback.
+                        'thinkingConfig' => ['thinkingBudget' => 0],
                     ],
                 ]);
 
@@ -264,7 +268,16 @@ class ChatController extends Controller
 
             $teks = $respons->json('candidates.0.content.parts.0.text');
 
-            return is_string($teks) ? trim($teks) : null;
+            if (! is_string($teks) || trim($teks) === '') {
+                Log::error('Gemini: balasan kosong', [
+                    'finish' => $respons->json('candidates.0.finishReason'),
+                    'pakai' => $respons->json('usageMetadata'),
+                ]);
+
+                return null;
+            }
+
+            return trim($teks);
         } catch (\Throwable $e) {
             Log::error('Gemini: gagal dihubungi', ['err' => $e->getMessage()]);
 
