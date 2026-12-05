@@ -22,7 +22,6 @@ use App\Http\Controllers\Api\WalletController;
 use App\Http\Controllers\Api\XenditWebhookController;
 use App\Services\FcmService;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Route;
 
 /*
@@ -62,85 +61,6 @@ Route::get('/health', function () {
         'nvidia' => (string) config('services.nvidia.key') !== '' ? 'configured' : 'missing',
         'timestamp' => now()->toIso8601String(),
     ]);
-});
-
-// DEBUG SEMENTARA — hapus setelah masalah lokasi IP Gemini selesai.
-// Menampilkan IP egress container + geo, lalu memanggil Gemini sekali
-// untuk menyalin status HTTP-nya. Kunci tidak pernah ikut dikirim.
-Route::get('/debug/egress', function () {
-    $hasil = ['ip' => null, 'geo' => null, 'gemini' => null];
-
-    try {
-        $ip = Http::timeout(5)->get('https://api.ipify.org?format=json');
-        $hasil['ip'] = $ip->json('ip');
-    } catch (Throwable $e) {
-        $hasil['ip'] = 'gagal: '.$e->getMessage();
-    }
-
-    if ($hasil['ip']) {
-        try {
-            $geo = Http::timeout(5)->get('https://ipapi.co/'.$hasil['ip'].'/json/');
-            $hasil['geo'] = [
-                'kota' => $geo->json('city'),
-                'region' => $geo->json('region'),
-                'negara' => $geo->json('country_name'),
-                'penyedia' => $geo->json('org'),
-            ];
-        } catch (Throwable $e) {
-            $hasil['geo'] = 'gagal: '.$e->getMessage();
-        }
-    }
-
-    $key = (string) env('GEMINI_API_KEY');
-    if ($key !== '') {
-        try {
-            $r = Http::connectTimeout(3)->timeout(8)
-                ->withHeaders(['x-goog-api-key' => $key])
-                ->post('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent', [
-                    'contents' => [['parts' => [['text' => 'halo']]]],
-                    'generationConfig' => ['maxOutputTokens' => 60, 'thinkingConfig' => ['thinkingBudget' => 0]],
-                ]);
-            $hasil['gemini'] = [
-                'http' => $r->status(),
-                'pesan' => mb_substr((string) $r->json('error.message', $r->json('candidates.0.content.parts.0.text', '')), 0, 200),
-            ];
-        } catch (Throwable $e) {
-            $hasil['gemini'] = ['http' => null, 'pesan' => 'gagal: '.$e->getMessage()];
-        }
-    } else {
-        $hasil['gemini'] = ['http' => null, 'pesan' => 'GEMINI_API_KEY kosong'];
-    }
-
-    // Probe Nemotron: POST sekali, salin status + pesan error saja
-    // (body error tidak memuat kunci). Dua varian payload: matikan
-    // reasoning (vLLM chat_template_kwargs) vs bawaan.
-    $nvKey = (string) config('services.nvidia.key');
-    $nvModel = (string) config('services.nvidia.model');
-    $hasil['nvidia'] = ['model' => $nvModel];
-    if ($nvKey !== '') {
-        foreach (['non-thinking' => ['chat_template_kwargs' => ['enable_thinking' => false]], 'default' => []] as $nama => $extra) {
-            try {
-                $r = Http::connectTimeout(3)->timeout(15)
-                    ->withHeaders(['Authorization' => 'Bearer '.$nvKey])
-                    ->post('https://integrate.api.nvidia.com/v1/chat/completions', array_merge([
-                        'model' => $nvModel,
-                        'messages' => [['role' => 'user', 'content' => 'sebutkan 3 jenis sampah daur ulang']],
-                        'max_tokens' => 300,
-                    ], $extra));
-                $hasil['nvidia'][$nama] = [
-                    'http' => $r->status(),
-                    'finish' => $r->json('choices.0.finish_reason'),
-                    'pesan' => mb_substr((string) ($r->json('error.message') ?? $r->json('choices.0.message.content') ?? $r->body()), 0, 300),
-                ];
-            } catch (Throwable $e) {
-                $hasil['nvidia'][$nama] = ['pesan' => 'gagal: '.$e->getMessage()];
-            }
-        }
-    } else {
-        $hasil['nvidia']['pesan'] = 'NVIDIA_API_KEY kosong';
-    }
-
-    return response()->json($hasil);
 });
 
 // 1. AUTHENTICATION (publik)
