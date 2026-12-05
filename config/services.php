@@ -63,8 +63,6 @@ return [
             'DANA' => 'ID_DANA',
             'OVO' => 'ID_OVO',
             'SHOPEEPAY' => 'ID_SHOPEEPAY',
-            'LINKAJA' => 'ID_LINKAJA',
-            'ASTRAPAY' => 'ID_ASTRAPAY',
         ],
     ],
 

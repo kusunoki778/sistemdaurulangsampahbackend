@@ -82,8 +82,8 @@ class ChatController extends Controller
             'tukar' => 'Koin bisa ditukar menjadi reward barang, saldo e-wallet, '
                 .'atau item katalog reward. Perhatikan stok dan masa berlaku kupon.',
             'pencairan' => 'Cara mencairkan koin: buka Dompet, pilih Tukar Saldo, tentukan '
-                .'jumlah, pilih e-wallet (DANA, OVO, ShopeePay, LinkAja, atau '
-                .'AstraPay), lalu isi nama dan nomor tujuan. Minimal 100 koin atau '
+                .'jumlah, pilih e-wallet (DANA, OVO, atau ShopeePay), lalu isi '
+                .'nama dan nomor tujuan. Minimal 100 koin atau '
                 .'Rp 10.000. Status diperbarui otomatis, dan koin kembali ke dompet '
                 .'kalau pengiriman gagal.',
             'tier' => 'Status member dihitung dari total sampah yang sudah kamu setor. '

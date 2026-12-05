@@ -370,7 +370,7 @@ class PermintaanRewardController extends Controller
 
         $validated = $request->validate([
             'jumlah_koin' => 'required|numeric|min:10|max:1000000',
-            'metode' => 'required|string|in:dana,ovo,shopeepay,linkaja,astrapay',
+            'metode' => 'required|string|in:dana,ovo,shopeepay',
             'nomor_tujuan' => 'required|string|min:9|max:20',
             'nama_pemilik' => 'required|string|min:3|max:60',
         ]);
