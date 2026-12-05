@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\FcmToken;
+use Illuminate\Http\Client\Response;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
@@ -32,58 +33,115 @@ class FcmService
     /** Kirim notifikasi ke semua perangkat milik satu user. */
     public function kirimKeUser(int $userId, string $judul, string $isi, array $data = []): void
     {
-        try {
-            if (! $this->siap()) {
-                return; // kredensial belum dipasang — dilewati senyap.
-            }
+        $this->kirimKeUserDetil($userId, $judul, $isi, $data);
+    }
 
+    /**
+     * Sama seperti kirimKeUser, tetapi mengembalikan ringkasan hasil.
+     * Dipakai command `fcm:tes` untuk diagnosa. Kegagalan tetap dicatat
+     * ke log dan tidak pernah dilempar ke pemanggil transaksi.
+     */
+    public function kirimKeUserDetil(int $userId, string $judul, string $isi, array $data = []): array
+    {
+        $siap = $this->kesiapan();
+        $hasil = [
+            'siap' => $siap['siap'],
+            'alasan' => $siap['alasan'],
+            'token' => 0,
+            'terkirim' => 0,
+            'gagal' => 0,
+            'dihapus' => 0,
+        ];
+
+        if (! $siap['siap']) {
+            Log::error('FCM: kredensial tidak siap, notifikasi dilewati', [
+                'user_id' => $userId,
+                'alasan' => $siap['alasan'],
+            ]);
+
+            return $hasil;
+        }
+
+        try {
             $token = FcmToken::where('user_id', $userId)
                 ->orderByDesc('terakhir_dipakai_at')
                 ->pluck('token');
-
-            if ($token->isEmpty()) {
-                return; // user belum punya perangkat terdaftar.
-            }
-
-            foreach ($token as $deviceToken) {
-                $this->kirim($deviceToken, $judul, $isi, $data);
-            }
         } catch (\Throwable $e) {
-            Log::warning('FCM: gagal kirim notifikasi', ['user_id' => $userId, 'err' => $e->getMessage()]);
+            Log::error('FCM: gagal membaca token perangkat', ['user_id' => $userId, 'err' => $e->getMessage()]);
+            $hasil['gagal'] = 1;
+
+            return $hasil;
         }
+
+        $hasil['token'] = $token->count();
+
+        if ($token->isEmpty()) {
+            Log::warning('FCM: user belum punya token perangkat', ['user_id' => $userId]);
+
+            return $hasil;
+        }
+
+        foreach ($token as $deviceToken) {
+            match ($this->kirim($deviceToken, $judul, $isi, $data)) {
+                'ok' => $hasil['terkirim']++,
+                'dihapus' => $hasil['dihapus']++,
+                default => $hasil['gagal']++,
+            };
+        }
+
+        return $hasil;
     }
 
-    /** Kirim ke satu token, dan tangani token kadaluarsa (hapus dari tabel). */
-    private function kirim(string $deviceToken, string $judul, string $isi, array $data): void
+    /** Kirim ke satu token, tangani token kadaluarsa, pulihkan access token 401. */
+    private function kirim(string $deviceToken, string $judul, string $isi, array $data): string
     {
         try {
-            $resHttp = Http::timeout(15)
-                ->withToken($this->accessToken())
-                ->post($this->urlKirim(), $this->pesan($deviceToken, $judul, $isi, $data));
+            $resHttp = $this->panggilFcm($deviceToken, $judul, $isi, $data);
+
+            // Access token kedaluwarsa/dicabut: buang cache lalu coba sekali lagi.
+            if ($resHttp->status() === 401) {
+                Cache::forget('fcm_access_token');
+                $resHttp = $this->panggilFcm($deviceToken, $judul, $isi, $data);
+            }
 
             if ($resHttp->successful()) {
                 FcmToken::where('token', $deviceToken)->update([
                     'terakhir_dipakai_at' => now(),
                 ]);
 
-                return;
+                return 'ok';
             }
 
-            $body = $resHttp->json('error', []);
-            $status = $body['status'] ?? '';
+            $status = $resHttp->json('error.status', '');
             $kode = $resHttp->status();
 
             // Token mati / di-uninstall / format salah → buang dari tabel.
-            if ($status === 'UNREGISTERED' || ($kode === 404)) {
+            if ($status === 'UNREGISTERED' || $kode === 404) {
                 FcmToken::where('token', $deviceToken)->delete();
 
-                return;
+                return 'dihapus';
             }
 
-            Log::warning('FCM: server menolak pesan', ['status' => $status, 'kode' => $kode]);
+            Log::error('FCM: server menolak pesan', [
+                'status' => $status,
+                'kode' => $kode,
+                'pesan' => mb_substr((string) $resHttp->body(), 0, 300),
+            ]);
+
+            return 'gagal';
         } catch (\Throwable $e) {
-            Log::warning('FCM: gagal kirim ke token', ['err' => $e->getMessage()]);
+            Log::error('FCM: gagal kirim ke token', ['err' => $e->getMessage()]);
+
+            return 'gagal';
         }
+    }
+
+    /** Panggilan HTTP tunggal ke messages:send. */
+    private function panggilFcm(string $deviceToken, string $judul, string $isi, array $data): Response
+    {
+        return Http::timeout(15)
+            ->withToken($this->accessToken())
+            ->post($this->urlKirim(), $this->pesan($deviceToken, $judul, $isi, $data));
     }
 
     /** Bangun payload messages:send (notifikasi + data + android prioritas). */
@@ -220,13 +278,22 @@ class FcmService
         return $this->kredensial;
     }
 
-    /** true bila kredensial FCM sudah terpasang dan bisa dibaca. */
-    private function siap(): bool
+    /**
+     * Ringkasan kesiapan FCM tanpa membocorkan isi kredensial.
+     * Dipakai `/api/health` dan command `fcm:tes`.
+     */
+    public function kesiapan(): array
     {
         try {
-            return $this->kredensial() !== null;
-        } catch (\Throwable) {
-            return false;
+            $kred = $this->kredensial();
+
+            if ($kred === null) {
+                return ['siap' => false, 'alasan' => 'file service account FCM tidak ditemukan'];
+            }
+
+            return ['siap' => true, 'alasan' => null, 'project_id' => $kred['project_id'] ?? null];
+        } catch (\Throwable $e) {
+            return ['siap' => false, 'alasan' => $e->getMessage()];
         }
     }
 }

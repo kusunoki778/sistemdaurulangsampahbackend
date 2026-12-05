@@ -20,6 +20,7 @@ use App\Http\Controllers\Api\TransaksiSetorController;
 use App\Http\Controllers\Api\TurnstileController;
 use App\Http\Controllers\Api\WalletController;
 use App\Http\Controllers\Api\XenditWebhookController;
+use App\Services\FcmService;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Route;
 
@@ -46,10 +47,17 @@ Route::get('/health', function () {
         // Database belum siap — health tetap 200 agar monitor tidak salah alarm.
     }
 
+    // Kesiapan FCM ditampilkan agar kegagalan kredensial tidak lagi senyap;
+    // isi kredensial tetap tidak pernah dikirim.
+    $fcm = app(FcmService::class)->kesiapan();
+
     return response()->json([
         'status' => 'success',
         'message' => 'Livora API Backend is running!',
         'database' => $database,
+        'fcm' => $fcm['siap'] ? 'ready' : 'not-ready',
+        'fcm_alasan' => $fcm['siap'] ? null : $fcm['alasan'],
+        'gemini' => (string) env('GEMINI_API_KEY') !== '' ? 'configured' : 'missing',
         'timestamp' => now()->toIso8601String(),
     ]);
 });

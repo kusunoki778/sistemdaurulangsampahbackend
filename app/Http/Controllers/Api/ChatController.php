@@ -7,6 +7,7 @@ use App\Models\JenisSampah;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 
 /**
  * Chatbot Livora: pertanyaan user dijawab lewat 3 lapis —
@@ -211,6 +212,8 @@ class ChatController extends Controller
         $apiKey = (string) env('GEMINI_API_KEY');
 
         if ($apiKey === '') {
+            Log::error('Gemini: GEMINI_API_KEY kosong, chat jatuh ke fallback.');
+
             return null;
         }
 
@@ -251,13 +254,20 @@ class ChatController extends Controller
                 ]);
 
             if ($respons->failed()) {
+                Log::error('Gemini: permintaan ditolak', [
+                    'kode' => $respons->status(),
+                    'pesan' => mb_substr((string) $respons->body(), 0, 300),
+                ]);
+
                 return null;
             }
 
             $teks = $respons->json('candidates.0.content.parts.0.text');
 
             return is_string($teks) ? trim($teks) : null;
-        } catch (\Exception) {
+        } catch (\Throwable $e) {
+            Log::error('Gemini: gagal dihubungi', ['err' => $e->getMessage()]);
+
             return null;
         }
     }
