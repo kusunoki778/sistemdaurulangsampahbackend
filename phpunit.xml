@@ -35,5 +35,6 @@
         <!-- Kosongkan key AI di tes: tanpa ini, key di .env lokal membuat
              chatbot memanggil layanan sungguhan dan Http::fake tidak bekerja. -->
         <env name="NVIDIA_API_KEY" value=""/>
+        <env name="BREVO_API_KEY" value=""/>
     </php>
 </phpunit>

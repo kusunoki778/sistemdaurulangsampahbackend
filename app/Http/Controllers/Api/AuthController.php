@@ -16,6 +16,7 @@ use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Validator;
@@ -676,11 +677,8 @@ class AuthController extends Controller
 HTML;
 
         try {
-            Mail::html($isi, function ($pesan) use ($user) {
-                $pesan->to($user->email)
-                    ->subject('Kode Atur Ulang Password Livora');
-            });
-        } catch (Throwable $e) {
+            $this->kirimEmail($user->email, 'Kode Atur Ulang Password Livora', $isi);
+        } catch (\Throwable $e) {
             // Kirim gagal = hapus kode, jangan ada kode "menggantung" tanpa email.
             DB::table('password_reset_tokens')->where('email', $user->email)->delete();
             \Log::error('forgot-password gagal kirim email', ['email' => $user->email, 'error' => $e->getMessage()]);
@@ -695,6 +693,46 @@ HTML;
             'status' => 'success',
             'message' => 'Kode 6 digit sudah dikirim ke email kamu. Buka email TERBARU dari Livora, lalu masukkan kodenya di aplikasi.',
         ]);
+    }
+
+    /**
+     * Kirim email HTML. Brevo (API HTTPS) dipakai lebih dulu karena Render
+     * memblokir port SMTP keluar; Mail biasa hanya cadangan saat key kosong.
+     * Timeout dipendekkan supaya kegagalan tidak menahan request 1 menit.
+     */
+    private function kirimEmail(string $tujuan, string $subjek, string $html): void
+    {
+        $apiKey = (string) config('mail.brevo.api_key');
+
+        if ($apiKey === '') {
+            Mail::html($html, function ($pesan) use ($tujuan, $subjek) {
+                $pesan->to($tujuan)->subject($subjek);
+            });
+
+            return;
+        }
+
+        $respons = Http::connectTimeout(5)->timeout(15)
+            ->withHeaders([
+                'api-key' => $apiKey,
+                'accept' => 'application/json',
+            ])
+            ->post('https://api.brevo.com/v3/smtp/email', [
+                'sender' => [
+                    'name' => (string) config('mail.from.name'),
+                    'email' => (string) config('mail.from.address'),
+                ],
+                'to' => [['email' => $tujuan]],
+                'subject' => $subjek,
+                'htmlContent' => $html,
+            ]);
+
+        if ($respons->failed()) {
+            throw new \RuntimeException(
+                'Brevo menolak email (HTTP '.$respons->status().'): '
+                .mb_substr((string) $respons->body(), 0, 300),
+            );
+        }
     }
 
     /**

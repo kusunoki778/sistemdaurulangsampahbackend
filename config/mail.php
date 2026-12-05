@@ -110,6 +110,13 @@ return [
     |
     */
 
+    'brevo' => [
+        // Kunci API Brevo (dashboard Brevo -> Settings -> API Keys).
+        // Dipakai untuk mengirim email lewat HTTPS karena Render memblokir
+        // port SMTP keluar, sehingga SMTP Gmail selalu timeout di produksi.
+        'api_key' => env('BREVO_API_KEY'),
+    ],
+
     'from' => [
         'address' => env('MAIL_FROM_ADDRESS', 'hello@example.com'),
         'name' => env('MAIL_FROM_NAME', env('APP_NAME', 'Laravel')),
