@@ -111,6 +111,32 @@ Route::get('/debug/egress', function () {
         $hasil['gemini'] = ['http' => null, 'pesan' => 'GEMINI_API_KEY kosong'];
     }
 
+    // Probe Nemotron: POST sekali, salin status + pesan error saja
+    // (body error tidak memuat kunci).
+    $nvKey = (string) config('services.nvidia.key');
+    $nvModel = (string) config('services.nvidia.model');
+    $hasil['nvidia'] = ['model' => $nvModel];
+    if ($nvKey !== '') {
+        try {
+            $r = Http::connectTimeout(3)->timeout(12)
+                ->withHeaders(['Authorization' => 'Bearer '.$nvKey])
+                ->post('https://integrate.api.nvidia.com/v1/chat/completions', [
+                    'model' => $nvModel,
+                    'messages' => [['role' => 'user', 'content' => 'halo']],
+                    'max_tokens' => 30,
+                ]);
+            $hasil['nvidia'] = [
+                'model' => $nvModel,
+                'http' => $r->status(),
+                'pesan' => mb_substr((string) ($r->json('error.message') ?? $r->json('choices.0.message.content') ?? $r->body()), 0, 300),
+            ];
+        } catch (Throwable $e) {
+            $hasil['nvidia']['pesan'] = 'gagal: '.$e->getMessage();
+        }
+    } else {
+        $hasil['nvidia']['pesan'] = 'NVIDIA_API_KEY kosong';
+    }
+
     return response()->json($hasil);
 });
 
