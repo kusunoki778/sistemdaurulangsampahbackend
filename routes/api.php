@@ -112,26 +112,29 @@ Route::get('/debug/egress', function () {
     }
 
     // Probe Nemotron: POST sekali, salin status + pesan error saja
-    // (body error tidak memuat kunci).
+    // (body error tidak memuat kunci). Dua varian payload: matikan
+    // reasoning (vLLM chat_template_kwargs) vs bawaan.
     $nvKey = (string) config('services.nvidia.key');
     $nvModel = (string) config('services.nvidia.model');
     $hasil['nvidia'] = ['model' => $nvModel];
     if ($nvKey !== '') {
-        try {
-            $r = Http::connectTimeout(3)->timeout(12)
-                ->withHeaders(['Authorization' => 'Bearer '.$nvKey])
-                ->post('https://integrate.api.nvidia.com/v1/chat/completions', [
-                    'model' => $nvModel,
-                    'messages' => [['role' => 'user', 'content' => 'halo']],
-                    'max_tokens' => 30,
-                ]);
-            $hasil['nvidia'] = [
-                'model' => $nvModel,
-                'http' => $r->status(),
-                'pesan' => mb_substr((string) ($r->json('error.message') ?? $r->json('choices.0.message.content') ?? $r->body()), 0, 300),
-            ];
-        } catch (Throwable $e) {
-            $hasil['nvidia']['pesan'] = 'gagal: '.$e->getMessage();
+        foreach (['non-thinking' => ['chat_template_kwargs' => ['enable_thinking' => false]], 'default' => []] as $nama => $extra) {
+            try {
+                $r = Http::connectTimeout(3)->timeout(15)
+                    ->withHeaders(['Authorization' => 'Bearer '.$nvKey])
+                    ->post('https://integrate.api.nvidia.com/v1/chat/completions', array_merge([
+                        'model' => $nvModel,
+                        'messages' => [['role' => 'user', 'content' => 'sebutkan 3 jenis sampah daur ulang']],
+                        'max_tokens' => 300,
+                    ], $extra));
+                $hasil['nvidia'][$nama] = [
+                    'http' => $r->status(),
+                    'finish' => $r->json('choices.0.finish_reason'),
+                    'pesan' => mb_substr((string) ($r->json('error.message') ?? $r->json('choices.0.message.content') ?? $r->body()), 0, 300),
+                ];
+            } catch (Throwable $e) {
+                $hasil['nvidia'][$nama] = ['pesan' => 'gagal: '.$e->getMessage()];
+            }
         }
     } else {
         $hasil['nvidia']['pesan'] = 'NVIDIA_API_KEY kosong';
