@@ -257,6 +257,10 @@ class ChatController extends Controller
                     'messages' => $pesan,
                     'max_tokens' => 300,
                     'temperature' => 0.7,
+                    // Tanpa ini model berpikir dulu: 300 token habis untuk
+                    // reasoning, content null (finish_reason length), dan
+                    // chat jatuh ke fallback — pola sama dengan Gemini.
+                    'chat_template_kwargs' => ['enable_thinking' => false],
                 ]);
 
             if ($respons->failed()) {
