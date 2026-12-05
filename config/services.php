@@ -68,6 +68,15 @@ return [
         ],
     ],
 
+    // NVIDIA API Catalog (build.nvidia.com) — endpoint OpenAI-compatible.
+    // Dipakai sebagai lapis 2 chatbot karena Gemini menolak lokasi IP
+    // container Render (400 FAILED_PRECONDITION). Kosong = lewati, chatbot
+    // jatuh ke Gemini, lalu fallback generik.
+    'nvidia' => [
+        'key' => env('NVIDIA_API_KEY'),
+        'model' => env('NVIDIA_MODEL', 'nvidia/nemotron-3.5-lightning-30b-a3b'),
+    ],
+
     'turnstile' => [
         // Cloudflare Turnstile untuk login admin di CMS. Widget di halaman
         // login memakai site key, verifikasi token dilakukan server memakai

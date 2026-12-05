@@ -32,5 +32,8 @@
         <env name="PULSE_ENABLED" value="false"/>
         <env name="TELESCOPE_ENABLED" value="false"/>
         <env name="NIGHTWATCH_ENABLED" value="false"/>
+        <!-- Kosongkan key AI di tes: tanpa ini, key di .env lokal membuat
+             chatbot memanggil layanan sungguhan dan Http::fake tidak bekerja. -->
+        <env name="NVIDIA_API_KEY" value=""/>
     </php>
 </phpunit>

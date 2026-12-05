@@ -59,6 +59,7 @@ Route::get('/health', function () {
         'fcm' => $fcm['siap'] ? 'ready' : 'not-ready',
         'fcm_alasan' => $fcm['siap'] ? null : $fcm['alasan'],
         'gemini' => (string) env('GEMINI_API_KEY') !== '' ? 'configured' : 'missing',
+        'nvidia' => (string) config('services.nvidia.key') !== '' ? 'configured' : 'missing',
         'timestamp' => now()->toIso8601String(),
     ]);
 });

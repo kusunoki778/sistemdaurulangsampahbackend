@@ -12,8 +12,10 @@ use Illuminate\Support\Facades\Log;
 /**
  * Chatbot Livora: pertanyaan user dijawab lewat 3 lapis —
  * 1. FAQ berbasis kata kunci (tidak perlu key, selalu hidup).
- * 2. Gemini untuk pertanyaan yang belum dikenali, dengan konteks harga
- *    sampah, memori 6 giliran terakhir, dan cache untuk pertanyaan tunggal.
+ * 2. AI untuk pertanyaan yang belum dikenali, dengan konteks harga sampah,
+ *    memori 6 giliran terakhir, dan cache untuk pertanyaan tunggal.
+ *    Nemotron (NVIDIA) dicoba lebih dulu karena Gemini menolak lokasi IP
+ *    container Render; Gemini tetap jadi cadangan kalau Nemotron gagal.
  * 3. Fallback generik.
  */
 class ChatController extends Controller
@@ -168,30 +170,43 @@ class ChatController extends Controller
             ]);
         }
 
-        // Lapis 2: Gemini hanya untuk pertanyaan yang belum dikenali FAQ.
-        // Jawaban untuk pertanyaan tunggal disimpan sebentar supaya pertanyaan
-        // yang berulang tidak perlu memanggil layanan AI lagi.
+        // Lapis 2: AI hanya untuk pertanyaan yang belum dikenali FAQ.
+        // Nemotron dicoba lebih dulu (Gemini menolak lokasi IP container
+        // Render), lalu Gemini sebagai cadangan. Jawaban untuk pertanyaan
+        // tunggal disimpan sebentar supaya pertanyaan yang berulang tidak
+        // perlu memanggil layanan AI lagi.
         $cacheKey = null;
         if ($riwayat === []) {
-            $cacheKey = 'chat:gemini:'.sha1(mb_strtolower($userMessage).'|'.$konteks);
+            $cacheKey = 'chat:ai:'.sha1(mb_strtolower($userMessage).'|'.$konteks);
             $tersimpan = Cache::get($cacheKey);
-            if (is_string($tersimpan) && $tersimpan !== '') {
+            if (is_array($tersimpan)
+                && is_string($tersimpan['reply'] ?? null)
+                && $tersimpan['reply'] !== ''
+            ) {
                 return response()->json([
                     'status' => 'success',
-                    'data' => ['reply' => $tersimpan, 'source' => 'gemini'],
+                    'data' => [
+                        'reply' => $tersimpan['reply'],
+                        'source' => $tersimpan['source'] ?? 'gemini',
+                    ],
                 ]);
             }
         }
 
-        $geminiReply = $this->tanyaGemini($userMessage, $konteks, $riwayat);
-        if ($geminiReply) {
+        $sumber = 'nemotron';
+        $aiReply = $this->tanyaNemotron($userMessage, $konteks, $riwayat);
+        if ($aiReply === null) {
+            $sumber = 'gemini';
+            $aiReply = $this->tanyaGemini($userMessage, $konteks, $riwayat);
+        }
+        if ($aiReply) {
             if ($cacheKey !== null) {
-                Cache::put($cacheKey, $geminiReply, now()->addDays(7));
+                Cache::put($cacheKey, ['reply' => $aiReply, 'source' => $sumber], now()->addDays(7));
             }
 
             return response()->json([
                 'status' => 'success',
-                'data' => ['reply' => $geminiReply, 'source' => 'gemini'],
+                'data' => ['reply' => $aiReply, 'source' => $sumber],
             ]);
         }
 
@@ -205,6 +220,70 @@ class ChatController extends Controller
                 'source' => 'fallback',
             ],
         ]);
+    }
+
+    /**
+     * Lapis 2 utama: Nemotron via NVIDIA API Catalog (OpenAI-compatible).
+     * Dipilih karena Google menolak lokasi IP container Render. Key kosong =
+     * lewati tanpa HTTP, chat lanjut ke Gemini.
+     */
+    private function tanyaNemotron(string $userMessage, string $konteksHarga, array $riwayat = []): ?string
+    {
+        $apiKey = (string) config('services.nvidia.key');
+
+        if ($apiKey === '') {
+            return null;
+        }
+
+        $system = 'Kamu adalah asisten chat Livora (bank sampah digital Indonesia). '
+            .'Jawab singkat, ramah, informatif, dan dalam Bahasa Indonesia. '
+            .'Maksimal 3 kalimat. '
+            .'Fokus pada Livora, sampah, koin, reward.'.$konteksHarga;
+
+        $pesan = [['role' => 'system', 'content' => $system]];
+        foreach ($riwayat as $item) {
+            $pesan[] = [
+                'role' => $item['peran'] === 'user' ? 'user' : 'assistant',
+                'content' => $item['teks'],
+            ];
+        }
+        $pesan[] = ['role' => 'user', 'content' => $userMessage];
+
+        try {
+            $respons = Http::connectTimeout(3)->timeout(15)
+                ->withHeaders(['Authorization' => 'Bearer '.$apiKey])
+                ->post('https://integrate.api.nvidia.com/v1/chat/completions', [
+                    'model' => config('services.nvidia.model'),
+                    'messages' => $pesan,
+                    'max_tokens' => 300,
+                    'temperature' => 0.7,
+                ]);
+
+            if ($respons->failed()) {
+                Log::error('Nemotron: permintaan ditolak', [
+                    'kode' => $respons->status(),
+                    'pesan' => mb_substr((string) $respons->body(), 0, 300),
+                ]);
+
+                return null;
+            }
+
+            $teks = $respons->json('choices.0.message.content');
+
+            if (! is_string($teks) || trim($teks) === '') {
+                Log::error('Nemotron: balasan kosong', [
+                    'finish' => $respons->json('choices.0.finish_reason'),
+                ]);
+
+                return null;
+            }
+
+            return trim($teks);
+        } catch (\Throwable $e) {
+            Log::error('Nemotron: gagal dihubungi', ['err' => $e->getMessage()]);
+
+            return null;
+        }
     }
 
     private function tanyaGemini(string $userMessage, string $konteksHarga, array $riwayat = []): ?string

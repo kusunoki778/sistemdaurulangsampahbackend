@@ -119,4 +119,42 @@ class ChatTest extends TestCase
 
         $response->assertOk()->assertJsonPath('data.source', 'fallback');
     }
+
+    public function test_nemotron_dipakai_lebih_dulu_sebelum_gemini(): void
+    {
+        config(['services.nvidia.key' => 'nvapi-uji']);
+        Http::fake([
+            '*integrate.api.nvidia.com*' => Http::response([
+                'choices' => [
+                    ['message' => ['content' => 'Jawaban Nemotron.'], 'finish_reason' => 'stop'],
+                ],
+            ]),
+        ]);
+
+        $response = $this->postJson('/api/chat', ['message' => 'pertanyaan unik nemotron']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.source', 'nemotron')
+            ->assertJsonPath('data.reply', 'Jawaban Nemotron.');
+
+        // Gemini tidak boleh dipanggil bila Nemotron berhasil.
+        Http::assertSentCount(1);
+    }
+
+    public function test_nemotron_gagal_lalu_gemini_menjawab(): void
+    {
+        config(['services.nvidia.key' => 'nvapi-uji']);
+        Http::fake([
+            '*integrate.api.nvidia.com*' => Http::response(['error' => 'sibuk'], 503),
+            '*generativelanguage.googleapis.com*' => Http::response(
+                $this->balasanGemini('Jawaban Gemini.'),
+            ),
+        ]);
+
+        $response = $this->postJson('/api/chat', ['message' => 'pertanyaan unik gagal nemotron']);
+
+        $response->assertOk()
+            ->assertJsonPath('data.source', 'gemini')
+            ->assertJsonPath('data.reply', 'Jawaban Gemini.');
+    }
 }
