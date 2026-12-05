@@ -669,10 +669,10 @@ class AuthController extends Controller
         $isi = <<<HTML
 <div style="font-family:Arial,sans-serif;max-width:520px;margin:0 auto;padding:24px;text-align:center">
     <h2 style="margin:0 0 8px;color:#16a34a">Kode Atur Ulang Password Livora</h2>
-    <p style="color:#555">Masukkan kode berikut di aplikasi Livora (layar Lupa Kata Sandi):</p>
+    <p style="color:#555">Silakan masukkan kode verifikasi berikut pada layar Lupa Kata Sandi di aplikasi Livora.</p>
     <div style="font-size:34px;font-weight:800;letter-spacing:10px;margin:20px 0;color:#16a34a">{$kode}</div>
-    <p style="color:#555">Kode berlaku 60 menit dan hanya bisa dipakai satu kali.</p>
-    <p style="color:#999;font-size:12px">Jika kamu tidak meminta kode ini, abaikan email ini — password kamu tidak berubah.</p>
+    <p style="color:#555">Kode ini hanya dapat digunakan satu kali.</p>
+    <p style="color:#999;font-size:12px">Apabila Anda tidak merasa meminta kode ini, silakan abaikan email ini. Kata sandi Anda tidak akan berubah.</p>
 </div>
 HTML;
 
