@@ -198,7 +198,7 @@ class ChatController extends Controller
 
         // Riwayat ringan: maksimal 6 giliran terakhir (user/asisten) supaya
         // pertanyaan lanjutan ("tadi maksudnya apa?") punya konteks. Bila
-        // tidak dikirim, dianggap pesan tunggal â€” kompatibel klien lama.
+        // tidak dikirim, dianggap pesan tunggal, kompatibel klien lama.
         $riwayat = [];
         foreach (array_slice($request->input('riwayat', []), -6) as $item) {
             $peran = $item['peran'] ?? '';
@@ -381,10 +381,11 @@ class ChatController extends Controller
             // Kata kunci topik + varian keyword umum.
             $kataKunci = $this->kataKunciTopik($topik);
             // Frasa panjang ("berapa koin") lebih spesifik daripada kata
-            // tunggal ("koin") â€” bobot = jumlah kata frasa.
+            // tunggal ("koin"), bobot = jumlah kata frasa. Pencocokan pakai
+            // batas kata supaya "masuk" tidak menangkap "termasuk".
             $skor = 0;
             foreach ($kataKunci as $kata) {
-                if (str_contains($pesan, $kata)) {
+                if ($this->cocokKataUtuh($pesan, [$kata])) {
                     $skor += max(1, count(preg_split('/\s+/', trim($kata))));
                 }
             }
@@ -404,7 +405,7 @@ class ChatController extends Controller
             'harga' => "Nilai tukar sampah saat ini:\n$konteksHarga\n"
                 .'Satuan dalam koin per kg/liter. Admin memverifikasi berat saat setor.',
             'sampah', 'terima' => "Jenis sampah yang diterima Livora dan nilainya:\n$konteksHarga\n"
-                .'Setor jenis berikut dengan menimbang di titik kumpul â€” koin '
+                .'Setor jenis berikut dengan menimbang di titik kumpul, koin '
                 .'dihitung dari berat (atau liter untuk minyak jelantah).',
             default => self::daftarTopik()[$terbaik],
         };
