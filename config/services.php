@@ -66,10 +66,9 @@ return [
         ],
     ],
 
-    // NVIDIA API Catalog (build.nvidia.com) — endpoint OpenAI-compatible.
-    // Dipakai sebagai lapis 2 chatbot karena Gemini menolak lokasi IP
-    // container Render (400 FAILED_PRECONDITION). Kosong = lewati, chatbot
-    // jatuh ke Gemini, lalu fallback generik.
+    // NVIDIA API Catalog (build.nvidia.com), endpoint OpenAI-compatible.
+    // Satu-satunya layanan AI untuk chatbot. Gemini tidak dipakai lagi.
+    // Kosong = lewati tanpa HTTP, chatbot lanjut ke fallback bawaan.
     'nvidia' => [
         'key' => env('NVIDIA_API_KEY'),
         'model' => env('NVIDIA_MODEL', 'nvidia/nemotron-3.5-lightning-30b-a3b'),

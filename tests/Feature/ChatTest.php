@@ -17,16 +17,16 @@ class ChatTest extends TestCase
         Cache::flush();
     }
 
-    private function balasanGemini(string $teks): array
+    private function balasanNemotron(string $teks): array
     {
         return [
-            'candidates' => [
-                ['content' => ['parts' => [['text' => $teks]]]],
+            'choices' => [
+                ['message' => ['content' => $teks], 'finish_reason' => 'stop'],
             ],
         ];
     }
 
-    public function test_pertanyaan_umum_dijawab_faq_tanpa_memanggil_gemini(): void
+    public function test_pertanyaan_umum_dijawab_faq_tanpa_memanggil_ai(): void
     {
         Http::fake();
 
@@ -69,22 +69,65 @@ class ChatTest extends TestCase
         Http::assertNothingSent();
     }
 
-    public function test_jawaban_gemini_disimpan_di_cache_untuk_pertanyaan_sama(): void
+    public function test_sapaan_dijawab_tanpa_memanggil_ai(): void
     {
+        Http::fake();
+
+        foreach (['halo', 'hai', 'assalamualaikum', 'apa kabar', 'makasih', 'kamu siapa'] as $pesan) {
+            $response = $this->postJson('/api/chat', ['message' => $pesan]);
+            $response->assertOk()->assertJsonPath('data.source', 'sapaan');
+            $this->assertNotSame('', (string) $response->json('data.reply'));
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_pesan_di_luar_livora_ditolak_tanpa_ai(): void
+    {
+        Http::fake();
+
+        // "harga bitcoin" sengaja tidak dipakai: kata "harga" sudah dikenali
+        // FAQ harga sampah, jadi jawabannya tetap soal Livora.
+        foreach (['siapa presiden indonesia', 'cara main mobile legends', 'zodiak aku apa'] as $pesan) {
+            $response = $this->postJson('/api/chat', ['message' => $pesan]);
+            $response->assertOk()->assertJsonPath('data.source', 'di_luar_topik');
+        }
+
+        Http::assertNothingSent();
+    }
+
+    public function test_pesan_livora_tidak_pernah_ditolak(): void
+    {
+        Http::fake();
+
+        // Kata "obat" dan "hp rusak" ada di daftar luar topik, tapi pesan ini
+        // membahas sampah dan aplikasi, jadi harus dijawab FAQ.
+        $obat = $this->postJson('/api/chat', ['message' => 'obat nyamuk bekas termasuk sampah apa']);
+        $obat->assertOk()->assertJsonPath('data.source', 'faq');
+
+        $hp = $this->postJson('/api/chat', ['message' => 'hp rusak jadi tidak bisa scan qr']);
+        $hp->assertOk();
+        $this->assertContains(
+            $hp->json('data.source'),
+            ['faq', 'nemotron', 'fallback'],
+        );
+    }
+
+    public function test_jawaban_ai_disimpan_di_cache_untuk_pertanyaan_sama(): void
+    {
+        config(['services.nvidia.key' => 'nvapi-uji']);
         Http::fake([
-            '*generativelanguage.googleapis.com*' => Http::response(
-                $this->balasanGemini('Jawaban dari AI.'),
-            ),
+            '*integrate.api.nvidia.com*' => Http::response($this->balasanNemotron('Jawaban dari AI.')),
         ]);
 
         $pertama = $this->postJson('/api/chat', ['message' => 'pertanyaan unik uji cache']);
         $pertama->assertOk()
-            ->assertJsonPath('data.source', 'gemini')
+            ->assertJsonPath('data.source', 'nemotron')
             ->assertJsonPath('data.reply', 'Jawaban dari AI.');
 
         $kedua = $this->postJson('/api/chat', ['message' => 'pertanyaan unik uji cache']);
         $kedua->assertOk()
-            ->assertJsonPath('data.source', 'gemini')
+            ->assertJsonPath('data.source', 'nemotron')
             ->assertJsonPath('data.reply', 'Jawaban dari AI.');
 
         Http::assertSentCount(1);
@@ -92,10 +135,9 @@ class ChatTest extends TestCase
 
     public function test_riwayat_percakapan_tidak_memakai_cache(): void
     {
+        config(['services.nvidia.key' => 'nvapi-uji']);
         Http::fake([
-            '*generativelanguage.googleapis.com*' => Http::response(
-                $this->balasanGemini('Jawaban lanjutan.'),
-            ),
+            '*integrate.api.nvidia.com*' => Http::response($this->balasanNemotron('Jawaban lanjutan.')),
         ]);
 
         $payload = [
@@ -109,10 +151,11 @@ class ChatTest extends TestCase
         Http::assertSentCount(2);
     }
 
-    public function test_gemini_gagal_memberi_balasan_umum(): void
+    public function test_ai_gagal_memberi_balasan_umum(): void
     {
+        config(['services.nvidia.key' => 'nvapi-uji']);
         Http::fake([
-            '*generativelanguage.googleapis.com*' => Http::response(['error' => 'sibuk'], 503),
+            '*integrate.api.nvidia.com*' => Http::response(['error' => 'sibuk'], 503),
         ]);
 
         $response = $this->postJson('/api/chat', ['message' => 'pertanyaan unik gagal']);
@@ -120,15 +163,11 @@ class ChatTest extends TestCase
         $response->assertOk()->assertJsonPath('data.source', 'fallback');
     }
 
-    public function test_nemotron_dipakai_lebih_dulu_sebelum_gemini(): void
+    public function test_nemotron_menjawab_pertanyaan_yang_belum_dikenali(): void
     {
         config(['services.nvidia.key' => 'nvapi-uji']);
         Http::fake([
-            '*integrate.api.nvidia.com*' => Http::response([
-                'choices' => [
-                    ['message' => ['content' => 'Jawaban Nemotron.'], 'finish_reason' => 'stop'],
-                ],
-            ]),
+            '*integrate.api.nvidia.com*' => Http::response($this->balasanNemotron('Jawaban Nemotron.')),
         ]);
 
         $response = $this->postJson('/api/chat', ['message' => 'pertanyaan unik nemotron']);
@@ -137,24 +176,19 @@ class ChatTest extends TestCase
             ->assertJsonPath('data.source', 'nemotron')
             ->assertJsonPath('data.reply', 'Jawaban Nemotron.');
 
-        // Gemini tidak boleh dipanggil bila Nemotron berhasil.
         Http::assertSentCount(1);
     }
 
-    public function test_nemotron_gagal_lalu_gemini_menjawab(): void
+    public function test_gemini_tidak_dipanggil_lagi(): void
     {
         config(['services.nvidia.key' => 'nvapi-uji']);
         Http::fake([
             '*integrate.api.nvidia.com*' => Http::response(['error' => 'sibuk'], 503),
-            '*generativelanguage.googleapis.com*' => Http::response(
-                $this->balasanGemini('Jawaban Gemini.'),
-            ),
+            '*' => Http::response(['error' => 'tidak dipakai'], 500),
         ]);
 
-        $response = $this->postJson('/api/chat', ['message' => 'pertanyaan unik gagal nemotron']);
+        $this->postJson('/api/chat', ['message' => 'pertanyaan unik tanpa gemini'])->assertOk();
 
-        $response->assertOk()
-            ->assertJsonPath('data.source', 'gemini')
-            ->assertJsonPath('data.reply', 'Jawaban Gemini.');
+        Http::assertNotSent(fn ($request) => str_contains($request->url(), 'generativelanguage'));
     }
 }

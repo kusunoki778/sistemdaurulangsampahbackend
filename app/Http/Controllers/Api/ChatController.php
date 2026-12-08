@@ -10,13 +10,17 @@ use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Chatbot Livora: pertanyaan user dijawab lewat 3 lapis —
- * 1. FAQ berbasis kata kunci (tidak perlu key, selalu hidup).
- * 2. AI untuk pertanyaan yang belum dikenali, dengan konteks harga sampah,
- *    memori 6 giliran terakhir, dan cache untuk pertanyaan tunggal.
- *    Nemotron (NVIDIA) dicoba lebih dulu karena Gemini menolak lokasi IP
- *    container Render; Gemini tetap jadi cadangan kalau Nemotron gagal.
- * 3. Fallback generik.
+ * Chatbot Livora: pertanyaan user dijawab berlapis, dari yang paling murah
+ * ke yang paling mahal.
+ *
+ * 1. Obrolan ringan (sapaan, kabar, terima kasih, pamit, candaan). Dijawab
+ *    langsung dari kode, tanpa AI, supaya cepat dan gratis.
+ * 2. FAQ berbasis kata kunci untuk semua yang ada di Livora. Tidak perlu
+ *    key, selalu hidup.
+ * 3. Penolakan cepat untuk pesan yang jelas di luar Livora, juga tanpa AI.
+ * 4. Nemotron (NVIDIA) hanya untuk sisa yang belum dikenali, dengan prompt
+ *    ketat supaya jawabannya tetap di sekitar Livora. Gemini tidak dipakai.
+ * 5. Fallback ramah kalau semua lapis di atas tidak menjawab.
  */
 class ChatController extends Controller
 {
@@ -123,6 +127,54 @@ class ChatController extends Controller
             'pengambilan' => 'Reward fisik diambil di titik kumpul Livora dengan menunjukkan '
                 .'kode klaim ke admin. Reward tidak dikirim ke rumah, jadi pastikan kamu '
                 .'bisa mengambilnya sebelum kupon kedaluwarsa.',
+            'status_pencairan' => 'Status pencairan bisa kamu lihat di Dompet, lalu Riwayat '
+                .'Pencairan. Selama masih "diproses", dana belum terkirim. Kalau berubah '
+                .'jadi "berhasil", dana sudah dikirim ke e-wallet tujuan. Kalau "gagal", '
+                .'koin otomatis kembali ke dompetmu.',
+            'minimal_cair' => 'Minimal pencairan ke e-wallet adalah 100 koin atau setara '
+                .'Rp 10.000. Nominal di bawah itu belum bisa diajukan.',
+            'salah_ewallet' => 'Kalau nomor e-wallet tujuan salah, segera hubungi admin lewat '
+                .'chat ini sebelum pencairan diproses, sertakan kode pencairanmu. Kalau '
+                .'sudah terkirim ke nomor salah, dana tidak bisa ditarik kembali oleh '
+                .'Livora, jadi periksa nomor sebelum menekan ajukan.',
+            'kupon_hilang' => 'Kode klaim tetap ada di aplikasi, di tab Reward lalu Riwayat, '
+                .'jadi kuponmu tidak hilang walau struknya tidak tercetak. Kalau kode '
+                .'tidak terbaca admin, tunjukkan layar Riwayat kuponmu, admin bisa '
+                .'memverifikasi dari CMS.',
+            'setoran_ditolak' => 'Kalau setoran ditolak, koin tidak masuk ke dompet. Alasannya '
+                .'biasanya berat atau jenis sampah tidak sesuai saat ditimbang admin. Kamu '
+                .'bisa menyetor ulang, dan kalau angkanya terasa salah, hubungi admin '
+                .'dengan menyertakan kode transaksi di struk setoran.',
+            'akun_terkunci' => 'Kalau akun tidak bisa masuk karena salah sandi berkali-kali, '
+                .'tunggu sebentar lalu coba lagi, atau pakai "Lupa Password" di layar '
+                .'login. Kalau masih terkunci, hubungi admin lewat chat ini.',
+            'ganti_kontak' => 'Nomor HP, email, dan username bisa diubah lewat Pengaturan, '
+                .'pilih Ubah Data Diri. Pastikan email dan nomor HP yang dipakai masih '
+                .'aktif supaya kamu tetap bisa masuk dan menerima notifikasi.',
+            'hapus_akun' => 'Untuk menghapus akun, hubungi admin lewat chat ini dengan '
+                .'menyebutkan username dan email akunmu. Sebelum dihapus, pastikan koin '
+                .'sudah kamu cairkan atau tukarkan, karena saldo yang tersisa akan hilang '
+                .'bersama akun.',
+            'naik_tier' => 'Tier naik otomatis dari total berat sampah yang sudah kamu setor '
+                .'dan disetujui admin. Bronze di bawah 25 kg, Silver mulai 25 kg, Gold '
+                .'mulai 100 kg. Tidak ada pendaftaran khusus, cukup rajin menyetor.',
+            'klaim_gagal' => 'Kalau tombol Klaim Hadiah tidak bisa ditekan, biasanya progres '
+                .'misi atau kuis belum penuh, atau hadiahnya sudah kamu klaim hari ini. '
+                .'Coba buka ulang tab Misi atau Kuis Harian, lalu pastikan progresnya '
+                .'sudah penuh sebelum mengklaim.',
+            'notif_tidak_masuk' => 'Kalau notifikasi tidak muncul, buka Pengaturan HP lalu '
+                .'izinkan notifikasi untuk aplikasi Livora. Pastikan juga mode hemat '
+                .'baterai tidak mematikan aplikasi di latar belakang. Notifikasi '
+                .'transaksi juga selalu tercatat di bel beranda aplikasi.',
+            'gagal_pasang' => 'Kalau APK gagal dipasang, pastikan kamu mengunduh dari tautan '
+                .'resmi yang dibagikan admin, bukan dari sumber lain. Izinkan pemasangan '
+                .'dari browser atau pengelola berkas yang kamu pakai saat diminta. Kalau '
+                .'muncul pesan paket tidak valid, hapus aplikasi Livora lama dulu lalu '
+                .'pasang ulang.',
+            'koin_tidak_bertambah' => 'Kalau koin tidak bertambah setelah kuis atau misi, tarik '
+                .'layar ke bawah untuk memuat ulang, lalu cek riwayat koin di dompet. '
+                .'Kalau tetap tidak muncul setelah beberapa saat, hubungi admin lewat '
+                .'chat ini.',
         ];
     }
 
@@ -141,12 +193,12 @@ class ChatController extends Controller
             ], 422);
         }
 
-        // Konteks harga sampah dari DB — dipakai Gemini maupun fallback.
+        // Konteks harga sampah dari DB, dipakai Nemotron maupun fallback.
         $konteks = $this->konteksHargaSampah();
 
         // Riwayat ringan: maksimal 6 giliran terakhir (user/asisten) supaya
         // pertanyaan lanjutan ("tadi maksudnya apa?") punya konteks. Bila
-        // tidak dikirim, dianggap pesan tunggal — kompatibel klien lama.
+        // tidak dikirim, dianggap pesan tunggal â€” kompatibel klien lama.
         $riwayat = [];
         foreach (array_slice($request->input('riwayat', []), -6) as $item) {
             $peran = $item['peran'] ?? '';
@@ -160,7 +212,18 @@ class ChatController extends Controller
         }
         $riwayat = array_slice($riwayat, -6);
 
-        // Lapis 1: FAQ kata kunci. Pertanyaan yang sudah dikenal dijawab
+        // Lapis 1: obrolan ringan. Sapaan, kabar, terima kasih, pamit, dan
+        // candaan ringan dijawab langsung dari kode supaya cepat, konsisten,
+        // dan tidak menghabiskan kuota AI.
+        $obrolan = $this->cariObrolanRingan($userMessage);
+        if ($obrolan !== null) {
+            return response()->json([
+                'status' => 'success',
+                'data' => ['reply' => $obrolan, 'source' => 'sapaan'],
+            ]);
+        }
+
+        // Lapis 2: FAQ kata kunci. Pertanyaan yang sudah dikenal dijawab
         // langsung supaya tidak menunggu layanan AI.
         $faqReply = $this->cariDiFaq($userMessage, $konteks);
         if ($faqReply !== null) {
@@ -170,11 +233,21 @@ class ChatController extends Controller
             ]);
         }
 
-        // Lapis 2: AI hanya untuk pertanyaan yang belum dikenali FAQ.
-        // Nemotron dicoba lebih dulu (Gemini menolak lokasi IP container
-        // Render), lalu Gemini sebagai cadangan. Jawaban untuk pertanyaan
-        // tunggal disimpan sebentar supaya pertanyaan yang berulang tidak
-        // perlu memanggil layanan AI lagi.
+        // Lapis 3: pesan yang jelas di luar Livora ditolak di sini, tanpa
+        // memanggil AI. Pesan yang menyebut Livora tidak pernah ditolak.
+        if ($this->diLuarTopik($userMessage)) {
+            return response()->json([
+                'status' => 'success',
+                'data' => [
+                    'reply' => $this->pilihAcak(self::jawabanDiLuarTopik()),
+                    'source' => 'di_luar_topik',
+                ],
+            ]);
+        }
+
+        // Lapis 4: AI hanya untuk sisa yang belum dikenali. Jawaban untuk
+        // pertanyaan tunggal disimpan sebentar supaya pertanyaan berulang
+        // tidak perlu memanggil layanan AI lagi.
         $cacheKey = null;
         if ($riwayat === []) {
             $cacheKey = 'chat:ai:'.sha1(mb_strtolower($userMessage).'|'.$konteks);
@@ -187,45 +260,41 @@ class ChatController extends Controller
                     'status' => 'success',
                     'data' => [
                         'reply' => $tersimpan['reply'],
-                        'source' => $tersimpan['source'] ?? 'gemini',
+                        'source' => $tersimpan['source'] ?? 'nemotron',
                     ],
                 ]);
             }
         }
 
-        $sumber = 'nemotron';
         $aiReply = $this->tanyaNemotron($userMessage, $konteks, $riwayat);
-        if ($aiReply === null) {
-            $sumber = 'gemini';
-            $aiReply = $this->tanyaGemini($userMessage, $konteks, $riwayat);
-        }
         if ($aiReply) {
             if ($cacheKey !== null) {
-                Cache::put($cacheKey, ['reply' => $aiReply, 'source' => $sumber], now()->addDays(7));
+                Cache::put($cacheKey, ['reply' => $aiReply, 'source' => 'nemotron'], now()->addDays(7));
             }
 
             return response()->json([
                 'status' => 'success',
-                'data' => ['reply' => $aiReply, 'source' => $sumber],
+                'data' => ['reply' => $aiReply, 'source' => 'nemotron'],
             ]);
         }
 
-        // Lapis 3: fallback generik.
+        // Lapis 5: fallback ramah kalau AI tidak tersedia.
         return response()->json([
             'status' => 'success',
             'data' => [
-                'reply' => 'Maaf, aku belum paham pertanyaan itu. Coba tanyakan: '
-                    .'cara setor sampah, jenis sampah yang diterima, '
-                    .'cara tukar reward, misi/kuis harian, atau saldo.',
+                'reply' => 'Maaf, untuk pertanyaan itu aku belum bisa bantu. '
+                    .'Coba tanyakan soal cara setor sampah, jenis sampah yang diterima, '
+                    .'cara tukar reward, pencairan koin, misi atau kuis harian, atau '
+                    .'cara pakai aplikasinya.',
                 'source' => 'fallback',
             ],
         ]);
     }
 
     /**
-     * Lapis 2 utama: Nemotron via NVIDIA API Catalog (OpenAI-compatible).
-     * Dipilih karena Google menolak lokasi IP container Render. Key kosong =
-     * lewati tanpa HTTP, chat lanjut ke Gemini.
+     * Lapis 4: Nemotron via NVIDIA API Catalog (OpenAI-compatible).
+     * Satu-satunya layanan AI yang dipakai. Key kosong = lewati tanpa HTTP,
+     * chat lanjut ke fallback.
      */
     private function tanyaNemotron(string $userMessage, string $konteksHarga, array $riwayat = []): ?string
     {
@@ -235,10 +304,17 @@ class ChatController extends Controller
             return null;
         }
 
-        $system = 'Kamu adalah asisten chat Livora (bank sampah digital Indonesia). '
-            .'Jawab singkat, ramah, informatif, dan dalam Bahasa Indonesia. '
-            .'Maksimal 3 kalimat. '
-            .'Fokus pada Livora, sampah, koin, reward.'.$konteksHarga;
+        $system = 'Kamu adalah asisten chat Livora, bank sampah digital di Indonesia. '
+            .'Nama kamu Livora. Gaya bicara santai dan ramah, pakai kata "aku" untuk '
+            .'diri sendiri dan "kamu" untuk pengguna, seperti teman yang membantu. '
+            .'Bahasa Indonesia, maksimal 3 kalimat, tanpa emoji dan tanpa tanda pisah panjang. '
+            .'BATASAN: jawab hanya soal Livora, sampah, koin, reward, pencairan, akun, '
+            .'dan cara memakai aplikasi Livora. Boleh membalas sapaan atau obrolan ringan '
+            .'satu kalimat, lalu arahkan kembali ke Livora. Untuk pertanyaan di luar itu, '
+            .'tolak dengan sopan dalam satu kalimat tanpa menjawab isinya, lalu tawarkan '
+            .'topik Livora. Jangan pernah mengarang harga, kebijakan, syarat, atau data '
+            .'member. Kalau jawabannya tidak ada di data yang diberikan, bilang belum ada '
+            .'datanya dan arahkan menghubungi admin.'.$konteksHarga;
 
         $pesan = [['role' => 'system', 'content' => $system]];
         foreach ($riwayat as $item) {
@@ -259,7 +335,7 @@ class ChatController extends Controller
                     'temperature' => 0.7,
                     // Tanpa ini model berpikir dulu: 300 token habis untuk
                     // reasoning, content null (finish_reason length), dan
-                    // chat jatuh ke fallback — pola sama dengan Gemini.
+                    // chat jatuh ke fallback.
                     'chat_template_kwargs' => ['enable_thinking' => false],
                 ]);
 
@@ -290,84 +366,6 @@ class ChatController extends Controller
         }
     }
 
-    private function tanyaGemini(string $userMessage, string $konteksHarga, array $riwayat = []): ?string
-    {
-        $apiKey = (string) env('GEMINI_API_KEY');
-
-        if ($apiKey === '') {
-            Log::error('Gemini: GEMINI_API_KEY kosong, chat jatuh ke fallback.');
-
-            return null;
-        }
-
-        $prompt = 'Kamu adalah asisten chat Livora (bank sampah digital Indonesia). '
-            .'Jawab singkat, ramah, informatif, dan dalam Bahasa Indonesia. '
-            .'Maksimal 3 kalimat. '
-            .'Fokus pada Livora, sampah, koin, reward. Anggap ini percakapan '
-            .'lanjutan: pakai riwayat di bawah bila relevan.'.$konteksHarga
-            ."\n\nPertanyaan user: $userMessage";
-
-        // Isi percakapan: riwayat (peran user <-> model) + pesan baru.
-        $konten = [];
-        foreach ($riwayat as $item) {
-            $konten[] = [
-                'role' => $item['peran'] === 'user' ? 'user' : 'model',
-                'parts' => [['text' => $item['teks']]],
-            ];
-        }
-        $konten[] = [
-            'role' => 'user',
-            'parts' => [['text' => $prompt]],
-        ];
-
-        try {
-            $respons = Http::connectTimeout(3)->timeout(4)
-                ->withHeaders(['x-goog-api-key' => $apiKey])
-                ->post('https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent', [
-                    'contents' => $konten,
-                    'safetySettings' => [
-                        [
-                            'category' => 'HARM_CATEGORY_SEXUALLY_EXPLICIT',
-                            'threshold' => 'BLOCK_NONE',
-                        ],
-                    ],
-                    'generationConfig' => [
-                        'maxOutputTokens' => 220,
-                        // Gemini 3 menghitung proses berpikir ke maxOutputTokens.
-                        // Tanpa batas ini, berpikir menghabiskan seluruh kuota lalu
-                        // candidates kosong (HTTP 200) dan chat jatuh ke fallback.
-                        'thinkingConfig' => ['thinkingBudget' => 0],
-                    ],
-                ]);
-
-            if ($respons->failed()) {
-                Log::error('Gemini: permintaan ditolak', [
-                    'kode' => $respons->status(),
-                    'pesan' => mb_substr((string) $respons->body(), 0, 300),
-                ]);
-
-                return null;
-            }
-
-            $teks = $respons->json('candidates.0.content.parts.0.text');
-
-            if (! is_string($teks) || trim($teks) === '') {
-                Log::error('Gemini: balasan kosong', [
-                    'finish' => $respons->json('candidates.0.finishReason'),
-                    'pakai' => $respons->json('usageMetadata'),
-                ]);
-
-                return null;
-            }
-
-            return trim($teks);
-        } catch (\Throwable $e) {
-            Log::error('Gemini: gagal dihubungi', ['err' => $e->getMessage()]);
-
-            return null;
-        }
-    }
-
     /**
      * Cocokkan pesan user ke topik lewat kata kunci (skor paling banyak cocok
      * menang). Jawaban bisa memakai konteks harga sampah dari DB.
@@ -383,7 +381,7 @@ class ChatController extends Controller
             // Kata kunci topik + varian keyword umum.
             $kataKunci = $this->kataKunciTopik($topik);
             // Frasa panjang ("berapa koin") lebih spesifik daripada kata
-            // tunggal ("koin") — bobot = jumlah kata frasa.
+            // tunggal ("koin") â€” bobot = jumlah kata frasa.
             $skor = 0;
             foreach ($kataKunci as $kata) {
                 if (str_contains($pesan, $kata)) {
@@ -406,7 +404,7 @@ class ChatController extends Controller
             'harga' => "Nilai tukar sampah saat ini:\n$konteksHarga\n"
                 .'Satuan dalam koin per kg/liter. Admin memverifikasi berat saat setor.',
             'sampah', 'terima' => "Jenis sampah yang diterima Livora dan nilainya:\n$konteksHarga\n"
-                .'Setor jenis berikut dengan menimbang di titik kumpul — koin '
+                .'Setor jenis berikut dengan menimbang di titik kumpul â€” koin '
                 .'dihitung dari berat (atau liter untuk minyak jelantah).',
             default => self::daftarTopik()[$terbaik],
         };
@@ -450,6 +448,19 @@ class ChatController extends Controller
             'bantuan' => ['bantuan', 'hubungi', 'kontak', 'customer service', 'cs livora'],
             'riwayat' => ['riwayat', 'histori', 'transaksi saya', 'riwayat setor'],
             'pengambilan' => ['pengambilan', 'ambil hadiah', 'diambil di', 'kirim ke rumah', 'ongkir', 'dikirim'],
+            'status_pencairan' => ['status pencairan', 'pencairan saya belum', 'pencairan saya', 'pencairan belum', 'pencairan belum masuk', 'pencairan gagal', 'riwayat pencairan', 'dana belum masuk', 'saldo belum masuk', 'pencairan diproses'],
+            'minimal_cair' => ['minimal cair', 'minimal pencairan', 'minimal tarik', 'batas pencairan', 'batas minimal', 'batas tarik saldo', 'batas tarik'],
+            'salah_ewallet' => ['salah nomor', 'nomor salah', 'salah ewallet', 'salah e-wallet', 'salah dana', 'nomor tujuan salah', 'ganti nomor ewallet', 'ganti nomor e-wallet'],
+            'kupon_hilang' => ['kupon hilang', 'kode hilang', 'struk hilang', 'kode tidak terbaca', 'kupon tidak ada', 'kode klaim hilang'],
+            'setoran_ditolak' => ['setoran ditolak', 'setor ditolak', 'setoran saya ditolak', 'ditolak admin', 'salah timbang', 'timbangan salah', 'berat tidak sesuai'],
+            'akun_terkunci' => ['akun terkunci', 'tidak bisa login', 'gagal login', 'salah sandi terus', 'akun diblokir', 'akun terkunci sementara'],
+            'ganti_kontak' => ['ganti nomor', 'ganti email', 'ubah nomor hp', 'ubah email', 'ganti username', 'ubah username', 'nomor hp saya'],
+            'hapus_akun' => ['hapus akun', 'tutup akun', 'nonaktifkan akun', 'delete akun', 'keluar dari livora'],
+            'naik_tier' => ['naik tier', 'cara naik level', 'tier saya', 'level saya', 'jadi gold', 'jadi silver'],
+            'klaim_gagal' => ['tidak bisa klaim', 'gagal klaim', 'klaim hadiah', 'tombol klaim', 'misi tidak bisa', 'kuis tidak bisa'],
+            'notif_tidak_masuk' => ['notifikasi tidak masuk', 'notif tidak masuk', 'tidak ada notifikasi', 'notifikasi mati', 'notif mati'],
+            'gagal_pasang' => ['gagal pasang', 'gagal instal', 'tidak bisa instal', 'paket tidak valid', 'apk gagal', 'aplikasi tidak bisa dibuka'],
+            'koin_tidak_bertambah' => ['koin tidak bertambah', 'koin hilang', 'koin belum masuk', 'koin tidak masuk', 'saldo koin'],
         ];
 
         return $umum[$topik] ?? [$topik];
@@ -473,5 +484,281 @@ class ChatController extends Controller
         } catch (\Exception) {
             return '';
         }
+    }
+
+    /**
+     * Lapis 1: obrolan ringan. Dijawab tanpa AI supaya cepat, konsisten,
+     * dan tidak menghabiskan kuota. Urutannya penting: sapaan diperiksa
+     * lebih dulu, tapi kalau pesannya juga berisi pertanyaan Livora,
+     * pertanyaan itu yang diutamakan (lihat cariObrolanRingan).
+     */
+    private function cariObrolanRingan(string $userMessage): ?string
+    {
+        $pesan = $this->normalisasi($userMessage);
+
+        if ($pesan === '') {
+            return null;
+        }
+
+        // Pertanyaan Livora yang menumpang sapaan, misalnya
+        // "halo, cara setor gimana?" — biarkan FAQ yang menjawab.
+        if ($this->menyebutLivora($pesan) && mb_strlen($pesan) > 12) {
+            return null;
+        }
+
+        $aturan = [
+            // Sapaan agama didahulukan supaya tidak tertukar dengan "salam".
+            [
+                'kata' => ['assalamualaikum', 'assalamu alaikum', 'assalamualaikum warahmatullahi'],
+                'jawaban' => [
+                    'Waalaikumsalam. Silakan, mau tanya apa soal Livora?',
+                    'Waalaikumsalam warahmatullahi wabarakatuh. Ada yang bisa aku bantu?',
+                ],
+            ],
+            [
+                'kata' => ['waalaikumsalam', 'waalaikum salam'],
+                'jawaban' => [
+                    'Waalaikumsalam. Ada yang bisa aku bantu soal Livora?',
+                ],
+            ],
+            [
+                'kata' => ['halo', 'hallo', 'helo', 'hello', 'hai', 'hola', 'hi'],
+                'jawaban' => [
+                    'Halo juga. Mau tanya soal setor sampah, koin, atau reward?',
+                    'Hai. Ada yang bisa aku bantu soal Livora?',
+                    'Halo. Silakan, mau tanya apa?',
+                ],
+            ],
+            [
+                'kata' => ['selamat pagi', 'pagi'],
+                'jawaban' => [
+                    'Pagi. Ada yang bisa aku bantu soal Livora?',
+                    'Selamat pagi. Mau tanya soal setor atau reward?',
+                ],
+            ],
+            [
+                'kata' => ['selamat siang', 'siang'],
+                'jawaban' => [
+                    'Siang. Ada yang bisa aku bantu soal Livora?',
+                    'Selamat siang. Silakan, mau tanya apa?',
+                ],
+            ],
+            [
+                'kata' => ['selamat sore', 'sore'],
+                'jawaban' => [
+                    'Sore. Ada yang bisa aku bantu soal Livora?',
+                    'Selamat sore. Mau tanya soal setor atau koin?',
+                ],
+            ],
+            [
+                'kata' => ['selamat malam', 'malam'],
+                'jawaban' => [
+                    'Malam. Ada yang bisa aku bantu soal Livora?',
+                    'Selamat malam. Silakan, mau tanya apa?',
+                ],
+            ],
+            [
+                'kata' => ['salam', 'permisi', 'punten', 'nuhun'],
+                'jawaban' => [
+                    'Halo, salam juga. Ada yang bisa aku bantu soal Livora?',
+                    'Silakan, mau tanya apa soal Livora?',
+                ],
+            ],
+            // Kabar dan keadaan.
+            [
+                'kata' => ['apa kabar', 'gimana kabar', 'kabar kamu', 'kabarmu', 'kabar nya', 'sehat'],
+                'jawaban' => [
+                    'Baik, siap bantu. Kamu gimana? Ada yang mau ditanyakan soal setor atau reward?',
+                    'Aku baik. Kalau soal Livora ada yang mau ditanyakan, aku siap.',
+                ],
+            ],
+            [
+                'kata' => ['lagi apa', 'lagi ngapain', 'lagi sibuk', 'sibuk ya', 'kamu lagi'],
+                'jawaban' => [
+                    'Aku di sini terus, siap bantu soal Livora. Kamu lagi sibuk ya?',
+                    'Lagi menunggu pertanyaan dari kamu. Ada yang mau ditanyakan soal Livora?',
+                ],
+            ],
+            // Perkenalan.
+            [
+                'kata' => ['kamu siapa', 'kamu apa', 'ini bot', 'kamu bot', 'kamu robot', 'kamu manusia', 'nama kamu', 'siapa kamu'],
+                'jawaban' => [
+                    'Aku chatbot Livora, bukan manusia. Tapi soal setor sampah, koin, dan reward aku bisa bantu.',
+                    'Aku asisten chat Livora. Bisa bantu soal setor, pencairan koin, dan cara pakai aplikasinya.',
+                ],
+            ],
+            // Terima kasih dan pamit.
+            [
+                'kata' => ['makasih', 'terima kasih', 'thanks', 'thank you', 'thx', 'mksh'],
+                'jawaban' => [
+                    'Sama-sama. Kalau ada yang lain, tanya saja.',
+                    'Sama-sama, senang bisa bantu. Ada lagi yang mau ditanyakan?',
+                ],
+            ],
+            [
+                'kata' => ['dadah', 'bye', 'sampai jumpa', 'selamat tinggal', 'goodbye'],
+                'jawaban' => [
+                    'Dadah, sampai jumpa. Kalau butuh bantuan Livora, buka chat ini lagi.',
+                    'Sampai jumpa. Terima kasih sudah mampir.',
+                ],
+            ],
+            [
+                'kata' => ['oke', 'ok', 'sip', 'siap', 'baik', 'baik kak', 'mantap'],
+                'jawaban' => [
+                    'Siap. Kalau ada yang mau ditanyakan lagi soal Livora, tinggal bilang.',
+                    'Oke. Aku tunggu pertanyaan berikutnya.',
+                ],
+            ],
+            // Candaan dan obrolan ringan.
+            [
+                'kata' => ['kamu lucu', 'lucu ya', 'haha', 'hahaha', 'wkwk', 'wkwkwk', 'hehe', 'ngakak', 'aku suka'],
+                'jawaban' => [
+                    'Hehe, terima kasih. Kalau soal Livora ada yang mau ditanyakan, aku siap.',
+                    'Haha, aku senang bisa bikin nyaman. Ada yang mau ditanyakan soal setor atau reward?',
+                ],
+            ],
+            [
+                'kata' => ['kamu pintar', 'kamu hebat', 'kamu keren', 'bagus ya'],
+                'jawaban' => [
+                    'Terima kasih. Aku belajar dari data Livora, jadi tanyakan saja soal setor, koin, atau reward.',
+                ],
+            ],
+            [
+                'kata' => ['lagi sedih', 'lagi capek', 'lagi lelah', 'lagi galau', 'lagi bosan', 'lagi bingung', 'capek ya'],
+                'jawaban' => [
+                    'Semoga cepat ringan ya. Kalau soal setor sampah atau reward ada yang mau ditanyakan, aku siap bantu.',
+                    'Kalau capek, istirahat dulu. Kalau soal Livora ada yang bikin bingung, tanya saja ke aku.',
+                ],
+            ],
+            // Panggilan uji coba.
+            [
+                'kata' => ['tes', 'test', 'ping', 'halo tes', 'tes tes'],
+                'jawaban' => [
+                    'Aku di sini, chat-nya jalan. Mau tanya apa soal Livora?',
+                    'Tes diterima. Silakan tanya soal setor, koin, atau reward.',
+                ],
+            ],
+        ];
+
+        foreach ($aturan as $satu) {
+            if ($this->cocokKataUtuh($pesan, $satu['kata'])) {
+                return $this->pilihAcak($satu['jawaban']);
+            }
+        }
+
+        return null;
+    }
+
+    /** Balasan ragam untuk pesan yang jelas di luar Livora. */
+    private static function jawabanDiLuarTopik(): array
+    {
+        return [
+            'Itu di luar yang aku kuasai. Aku khusus bantu soal Livora: setor sampah, koin, reward, dan cara pakai aplikasinya.',
+            'Aku belum bisa bantu yang itu. Coba tanya soal cara setor, tukar reward, atau pencairan koin.',
+            'Hmm, itu bukan bidangku. Aku di sini buat bantu soal Livora saja ya.',
+        ];
+    }
+
+    /**
+     * Lapis 3: deteksi pesan yang jelas di luar Livora.
+     *
+     * Aturannya konservatif: kalau pesan menyebut hal Livora, tidak pernah
+     * ditolak. Tujuannya hanya menyaring pesan yang jelas-jelas tidak ada
+     * hubungannya, supaya tidak memanggil AI. Sisa yang ambigu tetap
+     * diserahkan ke Nemotron yang sudah dibatasi lewat prompt.
+     */
+    private function diLuarTopik(string $userMessage): bool
+    {
+        $pesan = $this->normalisasi($userMessage);
+
+        if ($pesan === '' || $this->menyebutLivora($pesan)) {
+            return false;
+        }
+
+        $terlarang = [
+            // Politik dan pemerintahan.
+            'presiden', 'wakil presiden', 'pemilu', 'pilpres', 'pileg', 'partai', 'capres',
+            'menteri', 'dpr', 'gubernur', 'bupati', 'lurah', 'politik', 'demo', 'negara',
+            // Agama di luar salam.
+            'ceramah', 'dosa', 'surga', 'neraka', 'sholat', 'salat', 'puasa', 'zakat', 'haji',
+            'kitab', 'nabi', 'pendeta', 'pastor', 'kyai', 'gereja', 'masjid', 'ibadah', 'tafsir',
+            // Hiburan dan selebriti.
+            'drakor', 'film', 'anime', 'artis', 'selebgram', 'tiktok', 'youtube', 'lagu',
+            'konser', 'netflix', 'idol', 'nonton', 'episode',
+            // Game.
+            'mobile legends', 'free fire', 'pubg', 'valorant', 'genshin', 'gacha', 'top up',
+            'skin', 'diamond', 'roblox', 'codm',
+            // Kesehatan dan obat.
+            'obat', 'dokter', 'rumah sakit', 'demam', 'batuk', 'pilek', 'diabetes',
+            'darah tinggi', 'kehamilan', 'vitamin', 'suntik',
+            // Pelajaran dan pekerjaan rumah.
+            'matematika', 'rumus', 'fisika', 'kimia', 'biologi', 'sejarah', 'bahasa inggris',
+            'terjemahan', 'skripsi', 'jurnal', 'essay', 'ujian', 'pr sekolah',
+            // Teknologi di luar Livora.
+            'coding', 'python', 'javascript', 'html', 'android studio', 'instal windows',
+            'laptop rusak', 'hp rusak', 'bootloop', 'wifi', 'kuota', 'paket data',
+            // Keuangan di luar Livora.
+            'pinjol', 'pinjaman online', 'utang', 'kredit motor', 'investasi', 'saham',
+            'crypto', 'bitcoin', 'trading', 'judi', 'slot', 'togel', 'taruhan',
+            // Hubungan pribadi dan curhat berat.
+            'pacar', 'mantan', 'gebetan', 'jodoh', 'nikah', 'cerai', 'tetangga', 'balikan',
+            'patah hati',
+            // Ramalan dan hal gaib.
+            'zodiak', 'ramalan', 'primbon', 'hantu', 'santet', 'mistis',
+            // Cuaca dan peristiwa.
+            'cuaca', 'gempa', 'bencana', 'berita hari ini',
+            // Permintaan umum di luar domain.
+            'buatkan puisi', 'tulis puisi', 'pantun', 'buatkan cerita', 'surat lamaran',
+            'buatkan cv', 'buatkan caption', 'rangkum artikel',
+            // Berbahaya atau tidak pantas.
+            'cara meretas', 'hack akun', 'cara membuat bom', 'senjata',
+        ];
+
+        return $this->cocokKataUtuh($pesan, $terlarang);
+    }
+
+    /** Apakah pesan membahas hal yang ada di Livora. */
+    private function menyebutLivora(string $pesan): bool
+    {
+        $kata = [
+            'livora', 'sampah', 'setor', 'setoran', 'koin', 'reward', 'kupon', 'saldo',
+            'pencairan', 'cair', 'dompet', 'aplikasi', 'akun', 'apk', 'tier', 'misi',
+            'kuis', 'qr', 'poin', 'e-wallet', 'ewallet', 'dana', 'ovo', 'shopeepay',
+            'dompet', 'transaksi', 'member', 'daur ulang', 'bank sampah',
+        ];
+
+        return $this->cocokKataUtuh($pesan, $kata);
+    }
+
+    /** Huruf kecil, tanda baca jadi spasi, spasi dirapikan. */
+    private function normalisasi(string $teks): string
+    {
+        $teks = mb_strtolower($teks);
+        $teks = preg_replace('/[^\p{L}\p{N}\s-]+/u', ' ', $teks) ?? $teks;
+
+        return trim(preg_replace('/\s+/', ' ', $teks) ?? $teks);
+    }
+
+    /**
+     * Cocokkan daftar kata/frasa secara utuh, bukan potongan.
+     * "hai" tidak boleh menangkap "thailand", "salam" tidak boleh
+     * menangkap "salaman".
+     */
+    private function cocokKataUtuh(string $pesan, array $kata): bool
+    {
+        foreach ($kata as $satu) {
+            $pola = '/(?<![\p{L}\p{N}])'.preg_quote($satu, '/').'(?![\p{L}\p{N}])/u';
+            if (preg_match($pola, $pesan) === 1) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    /** Pilih satu jawaban secara acak supaya tidak terasa kaku. */
+    private function pilihAcak(array $pilihan): string
+    {
+        return $pilihan[array_rand($pilihan)];
     }
 }

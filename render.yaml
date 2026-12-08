@@ -68,8 +68,8 @@ services:
         sync: false
       - key: CLOUDINARY_API_SECRET
         sync: false
-      - key: GEMINI_API_KEY
-        sync: false
+      - key: NVIDIA_API_KEY
+        sync: false # key chatbot Nemotron, satu-satunya AI yang dipakai
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: FCM_SERVICE_ACCOUNT_JSON
