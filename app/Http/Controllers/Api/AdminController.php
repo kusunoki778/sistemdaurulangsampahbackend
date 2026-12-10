@@ -595,11 +595,12 @@ class AdminController extends Controller
             'judul' => 'required|string',
             'deskripsi' => 'nullable|string',
             'tipe' => 'required|in:daily,weekly',
+            'syarat' => 'required|in:login,setor,kuis,tukar_reward',
             'target_jumlah' => 'required|integer|min:1',
             'koin_reward' => 'required|numeric|min:0',
             'status_aktif' => 'boolean',
         ]);
-        $mission = Mission::create($request->only(['judul', 'deskripsi', 'tipe', 'target_jumlah', 'koin_reward', 'status_aktif']));
+        $mission = Mission::create($request->only(['judul', 'deskripsi', 'tipe', 'syarat', 'target_jumlah', 'koin_reward', 'status_aktif']));
 
         return response()->json(['status' => 'success', 'message' => 'Misi dibuat', 'data' => $mission], 201);
     }
@@ -611,11 +612,12 @@ class AdminController extends Controller
             'judul' => 'sometimes|required|string',
             'deskripsi' => 'nullable|string',
             'tipe' => 'sometimes|required|in:daily,weekly',
+            'syarat' => 'sometimes|required|in:login,setor,kuis,tukar_reward',
             'target_jumlah' => 'sometimes|required|integer|min:1',
             'koin_reward' => 'sometimes|required|numeric|min:0',
             'status_aktif' => 'boolean',
         ]);
-        $mission->update($request->only(['judul', 'deskripsi', 'tipe', 'target_jumlah', 'koin_reward', 'status_aktif']));
+        $mission->update($request->only(['judul', 'deskripsi', 'tipe', 'syarat', 'target_jumlah', 'koin_reward', 'status_aktif']));
 
         return response()->json(['status' => 'success', 'message' => 'Misi diperbarui', 'data' => $mission]);
     }

@@ -5,6 +5,8 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Mission;
 use App\Models\MissionProgress;
+use App\Models\PermintaanReward;
+use App\Models\QuizAttempt;
 use App\Models\TransaksiKoin;
 use App\Models\TransaksiSetor;
 use App\Models\Wallet;
@@ -26,114 +28,202 @@ class MissionController extends Controller
             ->orderBy('id')
             ->get();
 
-        $data = $missions->map(function ($mission) use ($user) {
-            $judul = strtolower((string) $mission->judul);
+        $data = $missions->map(function (Mission $mission) use ($user) {
+            $syarat = $this->syaratMisi($mission);
 
-            // Misi login harian: baris progress dipakai ulang setiap hari.
-            //
-            // Sumber kebenaran "sudah klaim hari ini" adalah kolom
-            // terakhir_klaim_tanggal, bukan status. Alasannya status hanya
-            // bisa bernilai ongoing/completed/claimed, jadi kalau memakai
-            // status misi harian akan terkunci 'claimed' selamanya dan tidak
-            // bisa diklaim lagi besok.
-            //
-            // Deteksi lewat judul, BUKAN tipe: tipe `daily` juga dipakai misi
-            // lain (mis. setor sampah harian) yang progresnya bukan daily_login.
-            if (str_contains($judul, 'login')) {
-                $progress = MissionProgress::firstOrNew([
-                    'user_id' => $user->id,
-                    'mission_id' => $mission->id,
-                ]);
-
-                $tanggalKlaim = $progress->terakhir_klaim_tanggal;
-                $sudahKlaimHariIni = $tanggalKlaim !== null
-                    && $tanggalKlaim->isSameDay(today());
-
-                // Login hari ini dianggap selesai begitu user membuka daftar
-                // misi, karena syarat misi ini memang "login". Hadiah tetap
-                // harus diklaim manual lewat tombol Klaim.
-                $progress->progress = $mission->target_jumlah;
-                $progress->status = $sudahKlaimHariIni ? 'claimed' : 'completed';
-                $progress->save();
-
-                return [
-                    'id' => $mission->id,
-                    'judul' => $mission->judul,
-                    'deskripsi' => $mission->deskripsi,
-                    'tipe' => $mission->tipe,
-                    'target_jumlah' => $mission->target_jumlah,
-                    'koin_reward' => (float) $mission->koin_reward,
-                    'progress' => $mission->target_jumlah,
-                    'status' => $progress->status,
-                    'is_completed' => true,
-                    'can_claim' => $sudahKlaimHariIni === false,
-                ];
+            if ($syarat === 'login') {
+                return $this->progresLogin($mission, $user);
             }
 
-            // Auto-update progress untuk misi setor sampah (dihitung dari
-            // transaksi setor yang sudah approved) — dipatok sesuai tipe:
-            // daily = hari ini, weekly = minggu ini.
-            if (str_contains($judul, 'setor')) {
-                $query = TransaksiSetor::where('user_id', $user->id)
-                    ->where('status', 'approved');
-
-                if ($mission->tipe === 'daily') {
-                    $query->whereDate('created_at', today());
-                } elseif ($mission->tipe === 'weekly') {
-                    $query->whereBetween('created_at', [
-                        now()->startOfWeek(),
-                        now()->endOfWeek(),
-                    ]);
-                }
-                $totalSetor = $query->count();
-
-                $progress = MissionProgress::firstOrNew([
-                    'user_id' => $user->id,
-                    'mission_id' => $mission->id,
-                ]);
-
-                $progress->progress = max($totalSetor, 0);
-
-                // Jangan menimpa status 'claimed' — jika ditimpa, hadiah yang
-                // sudah diklaim bisa diklaim ulang pada pemuatan berikutnya.
-                if ($progress->status !== 'claimed') {
-                    $progress->status = $totalSetor >= $mission->target_jumlah ? 'completed' : 'ongoing';
-                }
-
-                $progress->save();
-
-                $currentProgress = $progress->progress;
-                $progressStatus = $progress->status;
-            } else {
-                $progress = MissionProgress::where('user_id', $user->id)
-                    ->where('mission_id', $mission->id)
-                    ->first();
-
-                $currentProgress = $progress ? $progress->progress : 0;
-                $progressStatus = $progress ? $progress->status : 'ongoing';
-            }
-
-            $isCompleted = $currentProgress >= $mission->target_jumlah;
-            $canClaim = $isCompleted && $progressStatus !== 'claimed';
-
-            return [
-                'id' => $mission->id,
-                'judul' => $mission->judul,
-                'deskripsi' => $mission->deskripsi,
-                'tipe' => $mission->tipe,
-                'target_jumlah' => $mission->target_jumlah,
-                'koin_reward' => (float) $mission->koin_reward,
-                'progress' => min($currentProgress, $mission->target_jumlah),
-                'status' => $progressStatus,
-                'is_completed' => $isCompleted,
-                'can_claim' => $canClaim,
-            ];
+            return $this->progresOtomatis($mission, $user, $syarat);
         });
 
         return response()->json([
             'status' => 'success',
             'data' => $data,
         ]);
+    }
+
+    /**
+     * Misi login harian: baris progress dipakai ulang setiap hari.
+     *
+     * Sumber kebenaran "sudah klaim hari ini" adalah kolom
+     * terakhir_klaim_tanggal, bukan status. Alasannya status hanya bisa
+     * bernilai ongoing/completed/claimed, jadi kalau memakai status misi
+     * harian akan terkunci 'claimed' selamanya dan tidak bisa diklaim lagi
+     * besok.
+     */
+    private function progresLogin(Mission $mission, $user): array
+    {
+        $progress = MissionProgress::firstOrNew([
+            'user_id' => $user->id,
+            'mission_id' => $mission->id,
+        ]);
+
+        $tanggalKlaim = $progress->terakhir_klaim_tanggal;
+        $sudahKlaimHariIni = $tanggalKlaim !== null
+            && $tanggalKlaim->isSameDay(today());
+
+        // Login hari ini dianggap selesai begitu user membuka daftar misi,
+        // karena syarat misi ini memang "login". Hadiah tetap harus diklaim
+        // manual lewat tombol Klaim.
+        $progress->progress = $mission->target_jumlah;
+        $progress->status = $sudahKlaimHariIni ? 'claimed' : 'completed';
+        $progress->save();
+
+        return $this->payload(
+            $mission,
+            (int) $progress->progress,
+            $progress->status,
+            true,
+            $sudahKlaimHariIni === false,
+        );
+    }
+
+    /**
+     * Misi non-login: progres dihitung dari aktivitas member sesuai syarat.
+     * Syarat disimpan di kolom missions.syarat, jadi misi baru yang dibuat
+     * dari CMS langsung punya cara hitung tanpa menebak dari judul.
+     */
+    private function progresOtomatis(Mission $mission, $user, string $syarat): array
+    {
+        $progress = MissionProgress::firstOrNew([
+            'user_id' => $user->id,
+            'mission_id' => $mission->id,
+        ]);
+
+        // Misi harian/mingguan harus bisa diklaim lagi pada periode
+        // berikutnya. Tanpa reset ini status 'claimed' akan terkunci
+        // selamanya dan misi baru terlihat kosong.
+        if ($progress->status === 'claimed'
+            && $this->periodeSudahLewat($mission, $progress->terakhir_klaim_tanggal)) {
+            $progress->status = 'ongoing';
+        }
+
+        $hasil = $this->hitungProgress($mission, $user, $syarat);
+        if ($hasil !== null) {
+            $progress->progress = max(0, $hasil);
+        } elseif ($progress->progress === null) {
+            $progress->progress = 0;
+        }
+
+        if ($progress->status !== 'claimed') {
+            $progress->status = $progress->progress >= $mission->target_jumlah
+                ? 'completed'
+                : 'ongoing';
+        }
+
+        $progress->save();
+
+        $isCompleted = $progress->progress >= $mission->target_jumlah;
+
+        return $this->payload(
+            $mission,
+            (int) $progress->progress,
+            $progress->status,
+            $isCompleted,
+            $isCompleted && $progress->status !== 'claimed',
+        );
+    }
+
+    /**
+     * Hitung progres misi berdasarkan syarat dan periode tipe misi.
+     * Null berarti syarat tidak punya hitungan otomatis (manual), jadi
+     * progres yang tersimpan tidak ditimpa.
+     */
+    private function hitungProgress(Mission $mission, $user, string $syarat): ?int
+    {
+        $query = match ($syarat) {
+            'setor' => TransaksiSetor::where('user_id', $user->id)
+                ->where('status', 'approved'),
+            'kuis' => QuizAttempt::where('user_id', $user->id)
+                ->where('lulus', true),
+            'tukar_reward' => PermintaanReward::where('user_id', $user->id)
+                ->where('status', 'selesai'),
+            default => null,
+        };
+
+        if ($query === null) {
+            return null;
+        }
+
+        $kolom = $syarat === 'tukar_reward' ? 'selesai_at' : 'created_at';
+
+        if ($mission->tipe === 'daily') {
+            $query->whereDate($kolom, today());
+        } elseif ($mission->tipe === 'weekly') {
+            $query->whereBetween($kolom, [
+                now()->startOfWeek(),
+                now()->endOfWeek(),
+            ]);
+        }
+
+        return (int) $query->count();
+    }
+
+    /**
+     * True bila tanggal klaim terakhir sudah berada di periode sebelumnya.
+     */
+    private function periodeSudahLewat(Mission $mission, $tanggalKlaim): bool
+    {
+        if ($tanggalKlaim === null) {
+            return true;
+        }
+
+        if ($mission->tipe === 'weekly') {
+            return $tanggalKlaim->lt(now()->startOfWeek());
+        }
+
+        return ! $tanggalKlaim->isSameDay(today());
+    }
+
+    /**
+     * Baca syarat misi. Data lama yang belum punya kolom syarat ditebak
+     * dari judul agar tetap berjalan setelah migrasi.
+     */
+    private function syaratMisi(Mission $mission): string
+    {
+        $syarat = (string) ($mission->syarat ?? '');
+        if ($syarat !== '') {
+            return $syarat;
+        }
+
+        $judul = strtolower((string) $mission->judul);
+        if (str_contains($judul, 'login')) {
+            return 'login';
+        }
+        if (str_contains($judul, 'kuis')) {
+            return 'kuis';
+        }
+        if (str_contains($judul, 'setor')) {
+            return 'setor';
+        }
+
+        return 'manual';
+    }
+
+    private function payload(
+        Mission $mission,
+        int $progress,
+        ?string $status,
+        bool $isCompleted,
+        bool $canClaim,
+    ): array {
+        $target = (int) $mission->target_jumlah;
+
+        return [
+            'id' => $mission->id,
+            'judul' => $mission->judul,
+            'deskripsi' => $mission->deskripsi,
+            'tipe' => $mission->tipe,
+            'syarat' => $mission->syarat,
+            'target_jumlah' => $target,
+            'koin_reward' => (float) $mission->koin_reward,
+            'progress' => min($progress, $target),
+            'status' => $status,
+            'is_completed' => $isCompleted,
+            'can_claim' => $canClaim,
+        ];
     }
 
     /**
@@ -146,7 +236,7 @@ class MissionController extends Controller
         $mission = Mission::where('status_aktif', true)->findOrFail($id);
 
         return DB::transaction(function () use ($user, $mission) {
-            $misiLogin = str_contains(strtolower((string) $mission->judul), 'login');
+            $misiLogin = $this->syaratMisi($mission) === 'login';
 
             // Kunci baris progress & wallet agar klaim ganda tidak lolos.
             $progress = MissionProgress::where('user_id', $user->id)

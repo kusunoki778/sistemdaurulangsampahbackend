@@ -16,6 +16,7 @@ class Mission extends Model
         'judul',
         'deskripsi',
         'tipe',
+        'syarat',
         'target_jumlah',
         'koin_reward',
         'status_aktif',
